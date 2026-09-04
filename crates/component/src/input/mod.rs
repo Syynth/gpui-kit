@@ -32,7 +32,7 @@ pub use gpui_base::input::{
     DisplayMap, DisplayPoint, DocumentColorProvider, DocumentRangeSemanticTokensProvider,
     EditorState, Enter, Escape, FoldRange, GoToDefinition, GutterDecoration,
     GutterDecorationCollection, HighlightStyleResolver, HoverPopoverState, HoverProvider, Indent,
-    IndentInline, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
+    IndentInline, Inlay, InlayClickHandler, InputEdit, InputEditsEvent, InputEvent, InputHighlighter,
     InputHighlighterFactory, InputState, Lsp, MaskPattern, MoveDown, MoveEnd, MoveHome, MoveLeft,
     MovePageDown, MovePageUp, MoveRight, MoveToEnd, MoveToEndOfLine, MoveToNextWord,
     MoveToPreviousWord, MoveToStart, MoveToStartOfLine, MoveUp, Outdent, OutdentInline,
