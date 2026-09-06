@@ -473,6 +473,7 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) searchable: bool,
     pub(super) replaceable: bool,
     pub(super) soft_wrap: bool,
+    pub(super) min_line_number_digits: usize,
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
@@ -1000,6 +1001,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             searchable: false,
             replaceable: true,
             soft_wrap: true,
+            min_line_number_digits: 0,
             wrapping_indent: WrappingIndent::default(),
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
@@ -4764,6 +4766,13 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// VENDOR EDIT — the digits the line-number gutter reserves for
+    /// `total_lines`: the file's own count, raised to the host's
+    /// [`InputBaseState::min_line_number_digits`].
+    pub(super) fn line_number_digits_for(&self, total_lines: usize) -> usize {
+        line_number_len(total_lines).max(self.min_line_number_digits)
+    }
+
     /// Replacing the whole text can change how many digits the line-number gutter shows, and so
     /// the wrap width the next layout picks. Adopting that width before the new text is wrapped
     /// saves wrapping all of it again at that layout.
@@ -4771,8 +4780,8 @@ impl<M: InputModeKind> InputBaseState<M> {
         let Some(wrap_width) = self.display_map.wrap_width() else {
             return;
         };
-        let old_digits = line_number_len(old_text.lines_len());
-        let new_digits = line_number_len(self.text.lines_len());
+        let old_digits = self.line_number_digits_for(old_text.lines_len());
+        let new_digits = self.line_number_digits_for(self.text.lines_len());
         if !self.mode.line_number() || old_digits == new_digits {
             return;
         }
@@ -13748,6 +13757,21 @@ impl<M: crate::input::MultiLineMode> InputBaseState<M> {
             self.overscroll.reset();
             cx.notify();
         }
+    }
+
+    /// VENDOR EDIT — reserve gutter room for at least this many line-number
+    /// digits, so editors over files of different lengths shown side by side
+    /// (or stacked) keep their text columns aligned. `0` (the default) leaves
+    /// the gutter sized to the file.
+    pub fn min_line_number_digits(mut self, digits: usize) -> Self {
+        self.min_line_number_digits = digits;
+        self
+    }
+
+    /// See [`Self::min_line_number_digits`].
+    pub fn set_min_line_number_digits(&mut self, digits: usize, cx: &mut Context<Self>) {
+        self.min_line_number_digits = digits;
+        cx.notify();
     }
 
     /// Whether the built-in search panel and its shortcut are enabled. Off by

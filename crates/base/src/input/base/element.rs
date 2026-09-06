@@ -1799,7 +1799,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
         // Reserve three digits for small documents, then follow the actual
         // line count up to seven digits.
         let line_number_len = if state.mode.line_number() {
-            line_number_len(text.lines_len())
+            // VENDOR EDIT — never fewer digits than the host asked for.
+            state.line_number_digits_for(text.lines_len())
         } else {
             0
         };
