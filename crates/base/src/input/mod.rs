@@ -109,8 +109,7 @@ pub use indent::TabSize;
 pub use input::{Input, InputState};
 pub use kind::{
     EditorExtras, EditorMode, Inlay, InlayClickHandler, InputExtras, InputMode, InputModeKind,
-    MultiLineMode, TextareaExtras,
-    TextareaMode,
+    MultiLineMode, TextareaExtras, TextareaMode,
 };
 pub(crate) use language::EditorLanguage;
 pub use language::{LanguageProvider, set_language_config, set_language_provider};

@@ -1809,7 +1809,8 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 .measure_line_numbers(line_number_len, style, window);
 
         let mut line_number_width = if state.mode.line_number() {
-            number_width + gap
+            // VENDOR EDIT — the host's column, if any, goes before the numbers.
+            number_width + gap + state.gutter_marks.as_ref().map_or(px(0.), |m| m.width)
         } else if state.is_code_editor() {
             gap
         } else {
@@ -2115,10 +2116,9 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
 
         // Second pass: create and prepaint icons
         let line_height = last_layout.line_height;
-        let icon_relative_pos = point(
-            (FOLD_ICON_HITBOX_WIDTH - FOLD_ICON_WIDTH).half(),
-            (line_height - FOLD_ICON_WIDTH).half(),
-        );
+        // VENDOR EDIT — the button fills its hit square, centred on the line, so a
+        // host's ghost button highlights the whole of it.
+        let icon_relative_pos = point(px(0.), (line_height - FOLD_ICON_HITBOX_WIDTH).half());
 
         for (ix, info) in fold_infos.iter().enumerate() {
             // Position fold icon to the right of line numbers.
@@ -2128,7 +2128,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     origin_x + icon_relative_pos.x + line_number_right_edge_offset,
                     bounds.origin.y + icon_relative_pos.y + info.offset_y,
                 ),
-                size(FOLD_ICON_HITBOX_WIDTH, line_height),
+                size(FOLD_ICON_HITBOX_WIDTH, FOLD_ICON_HITBOX_WIDTH),
             );
 
             // Create and prepaint icon
@@ -2164,7 +2164,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 });
             let mut icon = gpui::div()
                 .id(("fold", ix))
-                .size(FOLD_ICON_WIDTH)
+                .size(FOLD_ICON_HITBOX_WIDTH)
+                .flex()
+                .items_center()
+                .justify_center()
                 .child(child)
                 .on_mouse_down(MouseButton::Left, {
                     let state = self.state.clone();
@@ -2293,6 +2296,66 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             folded_lines.placeholders.push(placeholder);
         }
         folded_lines
+    }
+
+    /// VENDOR EDIT — the host's gutter column ([`GutterMarks`]): a cell per visible line
+    /// at the gutter's left, in the line's first row, each a hover group
+    /// that takes a press for its line.
+    fn layout_gutter_marks(
+        &self,
+        origin_x: Pixels,
+        bounds: &Bounds<Pixels>,
+        last_layout: &LastLayout,
+        ghost_rows: Option<(usize, Pixels)>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Vec<gpui::AnyElement> {
+        let Some(marks) = self.state.read(cx).gutter_marks.clone() else {
+            return Vec::new();
+        };
+        if !self.state.read(cx).mode.line_number() {
+            return Vec::new();
+        }
+        let line_height = last_layout.line_height;
+        let mut out = Vec::with_capacity(last_layout.visible_buffer_lines.len());
+        let mut row_offset: isize = 0;
+        let mut ghost_offset = px(0.);
+        for (line, &buffer_line) in last_layout
+            .lines
+            .iter()
+            .zip(last_layout.visible_buffer_lines.iter())
+        {
+            let on_click = marks.on_click.clone();
+            let mut cell = gpui::div()
+                .id(("gutter-mark", buffer_line))
+                .group(super::state::GUTTER_MARK_GROUP)
+                .size_full()
+                .cursor_pointer()
+                .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                    cx.stop_propagation();
+                    on_click(buffer_line, window, cx);
+                })
+                .child((marks.render)(buffer_line, window, cx))
+                .into_any_element();
+            cell.prepaint_as_root(
+                point(
+                    origin_x,
+                    bounds.origin.y + last_layout.local_row_y(row_offset) + ghost_offset,
+                ),
+                size(marks.width, line_height).into(),
+                window,
+                cx,
+            );
+            out.push(cell);
+            row_offset += line.wrapped_lines.len() as isize;
+            // Ghost lines shift every later line down, as the numbers do.
+            if let Some((row, height)) = ghost_rows
+                && row == buffer_line
+            {
+                ghost_offset += height;
+            }
+        }
+        out
     }
 
     /// Paint fold icons using prepaint hitboxes.
@@ -3307,6 +3370,8 @@ pub(super) struct PrepaintState {
     /// Fold icon layout data
     fold_icon_layout: FoldIconLayout,
     folded_lines: FoldedLines,
+    /// VENDOR EDIT — the host's gutter column's cells, prepainted; see `GutterMarks`.
+    gutter_marks: Vec<gpui::AnyElement>,
     // Inline completion rendering data
     /// Shaped ghost lines to paint after cursor row (completion lines 2+)
     ghost_lines: Vec<ShapedLine>,
@@ -4027,13 +4092,28 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                     &other_line_style
                 };
 
-                let line_no = self.line_number_renderer.shape_line_number(
-                    displayed_line_number(buffer_line + 1),
-                    is_active,
-                    number_style,
-                    window,
-                    cx,
-                );
+                // VENDOR EDIT — a host's colour for this line's number wins.
+                let number = displayed_line_number(buffer_line + 1);
+                let line_no = match state
+                    .line_number_colors
+                    .as_ref()
+                    .and_then(|c| c(buffer_line))
+                {
+                    Some(color) => self.line_number_renderer.shape_line_number_in(
+                        number,
+                        color,
+                        number_style,
+                        window,
+                        cx,
+                    ),
+                    None => self.line_number_renderer.shape_line_number(
+                        number,
+                        is_active,
+                        number_style,
+                        window,
+                        cx,
+                    ),
+                };
                 line_numbers.push((line_no, line.wrapped_lines.len()));
             }
             Some(line_numbers)
@@ -4061,6 +4141,22 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             &bounds,
             &last_layout,
             line_number_right_edge_offset,
+            window,
+            cx,
+        );
+        // VENDOR EDIT — the host's column, right of any decoration bars.
+        let marks_x = original_x
+            + self
+                .state
+                .read(cx)
+                .extras
+                .gutter_decorations_width()
+                .map_or(px(0.), |width| width + GUTTER_DECORATION_GAP);
+        let gutter_marks = self.layout_gutter_marks(
+            marks_x,
+            &bounds,
+            &last_layout,
+            current_row.map(|row| (row, ghost_lines_height)),
             window,
             cx,
         );
@@ -4191,6 +4287,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             indent_guides_path,
             fold_icon_layout,
             folded_lines,
+            gutter_marks,
             ghost_first_line,
             ghost_lines,
             ghost_lines_height,
@@ -4542,6 +4639,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
 
         for mark in std::mem::take(&mut prepaint.gutter_decorations) {
             window.paint_quad(mark);
+        }
+
+        // VENDOR EDIT — the host's gutter column, over the gutter's background.
+        for mark in prepaint.gutter_marks.iter_mut() {
+            mark.paint(window, cx);
         }
 
         // Paint fold icons (only visible on hover or for current line)

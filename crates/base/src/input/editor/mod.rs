@@ -31,6 +31,23 @@ pub trait EditorLineNumberRenderer: 'static {
         px(0.)
     }
 
+    /// VENDOR EDIT — shape a line number in a colour the host chose for that
+    /// line (a breakpoint's line drawn red), in place of the renderer's own.
+    /// The default shapes it with `body_style`'s colour set to `color`; a
+    /// renderer that picks its own colours overrides this to use `color`.
+    fn shape_line_number_in(
+        &self,
+        number: usize,
+        color: gpui::Hsla,
+        body_style: &TextStyle,
+        window: &Window,
+        cx: &App,
+    ) -> ShapedLine {
+        let mut style = body_style.clone();
+        style.color = color;
+        self.shape_line_number(number, false, &style, window, cx)
+    }
+
     /// Shapes one supported, one-based line number, without padding characters.
     fn shape_line_number(
         &self,
