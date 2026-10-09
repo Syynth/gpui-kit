@@ -45,7 +45,7 @@ pub use gpui_base::input::{
     WrappingIndent, highlight_characters, highlight_contains, highlight_prefix,
 };
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
-pub use gpui_base::input::{GUTTER_MARK_GROUP, GutterMarks, LineNumberColors};
+pub use gpui_base::input::{GUTTER_MARK_GROUP, GutterMarks, LineBackgrounds, LineNumberColors};
 pub use gutter_style::GutterStyle;
 #[doc(hidden)]
 mod editor;

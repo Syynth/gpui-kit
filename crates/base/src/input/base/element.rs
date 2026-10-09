@@ -4304,7 +4304,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         window: &mut Window,
         cx: &mut App,
     ) {
-        let (focus_handle, show_cursor, disabled, editor_style, editor_paddings) = {
+        let (focus_handle, show_cursor, disabled, editor_style, editor_paddings, line_backgrounds) = {
             let state = self.state.read(cx);
             (
                 state.focus_handle.clone(),
@@ -4312,6 +4312,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 state.disabled,
                 state.editor_style.clone(),
                 state.editor_paddings,
+                state.line_backgrounds.clone(),
             )
         };
         let focused = focus_handle.is_focused(window);
@@ -4377,6 +4378,13 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                             bg_color,
                         ));
                     }
+                }
+                // VENDOR EDIT — the host's band for this line, over the active line's.
+                if let Some(band) = line_backgrounds
+                    .as_ref()
+                    .and_then(|backgrounds| backgrounds(buffer_line))
+                {
+                    window.paint_quad(fill(Bounds::new(p, size(bounds.size.width, height)), band));
                 }
                 row_offset += *rows as isize;
             }
