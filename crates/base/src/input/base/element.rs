@@ -914,7 +914,14 @@ fn splice_inlays(
         if let Some(color) = inlay.style.color {
             run.color = color;
         }
-        run.background_color = inlay.style.background_color;
+        // The line's face, but not its first run's weight or slant: an inlay
+        // on a line that opens with bold text is not bold. Its own style can
+        // still ask for either.
+        run.font.weight = inlay.style.font_weight.unwrap_or_default();
+        run.font.style = inlay.style.font_style.unwrap_or_default();
+        // The background is painted as a rounded chip under the text
+        // (`layout_inlay_chips`), not as a run highlight.
+        run.background_color = None;
         out_runs.push(run);
     }
     if cursor < line_len {
@@ -1599,12 +1606,18 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             let Some(&line_start) = last_layout.visible_line_byte_offsets.get(vi) else {
                 break;
             };
-            for inlay in inlays {
+            for (ix, inlay) in inlays.iter().enumerate() {
                 let Some(swatch) = inlay.swatch else { continue };
                 if inlay.offset < line_start {
                     continue;
                 }
-                let Some((x0, _x1)) = line_layout.inlay_x_bounds(inlay.offset - line_start) else {
+                let nth = inlays[..ix]
+                    .iter()
+                    .filter(|i| i.offset == inlay.offset)
+                    .count();
+                let Some((x0, _x1)) =
+                    line_layout.inlay_x_bounds_nth(inlay.offset - line_start, nth)
+                else {
                     continue;
                 };
                 let size = line_height * 0.5;
@@ -1613,6 +1626,60 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                     y + (line_height - size) / 2.,
                 );
                 out.push((Bounds::new(origin, gpui::size(size, size)), swatch));
+            }
+            y += line_layout.size(line_height).height;
+        }
+        out
+    }
+
+    /// VENDOR EDIT — the rounded background of each inlay that has one,
+    /// inset from the line's top and bottom so a chip reads as an object
+    /// sitting in the line rather than a highlighted stretch of it.
+    fn layout_inlay_chips(
+        &self,
+        last_layout: &LastLayout,
+        bounds: &Bounds<Pixels>,
+        cx: &mut App,
+    ) -> Vec<(Bounds<Pixels>, Hsla, Option<Hsla>)> {
+        let state = self.state.read(cx);
+        let inlays = state.extras.inlays();
+        if inlays.is_empty() {
+            return Vec::new();
+        }
+        let line_height = last_layout.line_height;
+        let inset = (line_height * 0.12).round();
+        let mut out = Vec::new();
+        let mut y = bounds.origin.y + last_layout.visible_top;
+        for (vi, line_layout) in last_layout.lines.iter().enumerate() {
+            let Some(&line_start) = last_layout.visible_line_byte_offsets.get(vi) else {
+                break;
+            };
+            for (ix, inlay) in inlays.iter().enumerate() {
+                let Some(color) = inlay.style.background_color else {
+                    continue;
+                };
+                if inlay.offset < line_start {
+                    continue;
+                }
+                // Inlays sharing an anchor sit side by side; this one is the
+                // `nth` of them.
+                let nth = inlays[..ix]
+                    .iter()
+                    .filter(|i| i.offset == inlay.offset)
+                    .count();
+                let Some((x0, x1)) = line_layout.inlay_x_bounds_nth(inlay.offset - line_start, nth)
+                else {
+                    continue;
+                };
+                let origin = point(
+                    bounds.origin.x + last_layout.line_number_width + x0,
+                    y + inset,
+                );
+                out.push((
+                    Bounds::new(origin, gpui::size(x1 - x0, line_height - inset * 2.)),
+                    color,
+                    inlay.border,
+                ));
             }
             y += line_layout.size(line_height).height;
         }
@@ -3362,6 +3429,7 @@ pub(super) struct PrepaintState {
     gutter_decorations: Vec<PaintQuad>,
     /// VENDOR EDIT — quads drawn INSIDE inlay chips (`Inlay::swatch`).
     inlay_swatches: Vec<(Bounds<Pixels>, Hsla)>,
+    inlay_chips: Vec<(Bounds<Pixels>, Hsla, Option<Hsla>)>,
     hover_definition_hitbox: Option<Hitbox>,
     indent_guides_path: Option<Path>,
     /// The whole input, for deciding whether a long press started in it.
@@ -4070,6 +4138,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             cx,
         );
         let inlay_swatches = self.layout_inlay_swatches(&last_layout, &bounds, cx);
+        let inlay_chips = self.layout_inlay_chips(&last_layout, &bounds, cx);
 
         let state = self.state.read(cx);
         let line_numbers = if state.mode.line_number() {
@@ -4284,6 +4353,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             range_decoration_frames,
             gutter_decorations,
             inlay_swatches,
+            inlay_chips,
             indent_guides_path,
             fold_icon_layout,
             folded_lines,
@@ -4489,7 +4559,16 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
                 window.paint_path(path.clone(), color);
             }
 
-            // VENDOR EDIT — a chip's own drawing, inside its bounds.
+            // VENDOR EDIT — inlay chips, then a chip's own drawing inside them.
+            for (rect, color, border) in prepaint.inlay_chips.iter() {
+                let color = if disabled { color.opacity(0.5) } else { *color };
+                let mut quad = gpui::fill(*rect, color).corner_radii(px(3.));
+                if let Some(border) = border {
+                    // Borders are drawn inside the bounds: the chip keeps its size.
+                    quad = quad.border_widths(px(1.)).border_color(*border);
+                }
+                window.paint_quad(quad);
+            }
             for (rect, color) in prepaint.inlay_swatches.iter() {
                 let color = if disabled { color.opacity(0.5) } else { *color };
                 window.paint_quad(gpui::fill(*rect, color));

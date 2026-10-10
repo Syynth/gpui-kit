@@ -373,10 +373,12 @@ impl CompletionMenu {
         &mut self,
         offset: usize,
         items: impl Into<Vec<CompletionItem>>,
+        selected: usize,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let items = items.into();
+        let selected = selected.min(items.len().saturating_sub(1));
         self.offset = offset;
         self.open = true;
         self.list.update(cx, |this, cx| {
@@ -391,7 +393,7 @@ impl CompletionMenu {
 
             this.delegate_mut().query = self.query.clone();
             this.delegate_mut().set_items(items);
-            this.set_selected_index(Some(IndexPath::new(0)), window, cx);
+            this.set_selected_index(Some(IndexPath::new(selected)), window, cx);
             this.set_item_to_measure_index(IndexPath::new(longest_ix), window, cx);
         });
 
@@ -463,7 +465,8 @@ impl Render for CompletionMenu {
                             .pb_0p5()
                             .test_support()
                             .max_w(max_width)
-                            .min_w(px(120.))
+                            // VENDOR EDIT — room for a label and its detail.
+                            .min_w(px(220.))
                             .child(List::new(&list).max_h(MAX_MENU_HEIGHT)),
                     )
                     .when_some(selected_documentation, |this, documentation| {
@@ -538,7 +541,7 @@ mod tests {
             });
             menu.update(cx, |menu, cx| {
                 menu.update_query(0, "c");
-                menu.show(1, old_items, window, cx);
+                menu.show(1, old_items, 0, window, cx);
                 // The overlay observes the old request being hidden while a
                 // replacement request is pending. Its deferred dismissal must
                 // not act on the replacement response that arrives next.
