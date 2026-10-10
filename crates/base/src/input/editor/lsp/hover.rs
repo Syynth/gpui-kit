@@ -45,7 +45,6 @@ impl InputBaseState<EditorMode> {
 
         let text = self.text.clone();
         let mut symbol_range = self.text.word_range(offset).unwrap_or(offset..offset);
-        let editor = cx.entity();
         let should_delay = self.extras.hover_popover.is_none();
         // Ask the provider only after the delay: every mouse move replaces this
         // task, so positions the pointer merely passes over never reach it.
@@ -61,7 +60,9 @@ impl InputBaseState<EditorMode> {
             })?;
             let result = task.await?;
 
-            _ = editor.update(cx, |editor, cx| {
+            // VENDOR EDIT — the weak handle `spawn_in` passes: the task is
+            // stored on the editor, so a strong one would keep it alive.
+            _ = this.update(cx, |editor, cx| {
                 match result {
                     Some(hover) => {
                         if let Some(range) = hover.range {
