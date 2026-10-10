@@ -146,6 +146,10 @@ impl RenderOnce for CompletionMenuItem {
             .aria_label(item.label.clone())
             .selected(self.selected)
             .text_sm()
+            // VENDOR EDIT — the menu measures its longest row at min-content,
+            // where wrappable text counts only its longest word: the row must
+            // not wrap to measure as the whole label and detail.
+            .whitespace_nowrap()
             .py_0()
             .px_2()
             .h(rems(26. / 16.))
@@ -219,6 +223,10 @@ impl ListDelegate for ContextMenuDelegate {
 /// A context menu for code completions and code actions.
 pub struct CompletionMenu {
     offset: usize,
+    /// VENDOR EDIT — the longest row's natural width, measured when shown.
+    /// The list fills the popover, so without it the popover has no width
+    /// of its own and falls to its minimum, cutting long rows off.
+    content_width: Option<Pixels>,
     editor: WeakEntity<EditorState>,
     list: Entity<ListState<ContextMenuDelegate>>,
     open: bool,
@@ -265,6 +273,7 @@ impl CompletionMenu {
 
             Self {
                 offset: 0,
+                content_width: None,
                 editor: editor.downgrade(),
                 list,
                 open: false,
@@ -381,16 +390,17 @@ impl CompletionMenu {
         let selected = selected.min(items.len().saturating_sub(1));
         self.offset = offset;
         self.open = true;
+        let longest_ix = items
+            .iter()
+            .enumerate()
+            .max_by_key(|(_, item)| {
+                item.label.len() + item.detail.as_ref().map(|d| d.len()).unwrap_or(0)
+            })
+            .map(|(ix, _)| ix)
+            .unwrap_or(0);
+        // Measured at the next render, inside the editor's text style.
+        self.content_width = None;
         self.list.update(cx, |this, cx| {
-            let longest_ix = items
-                .iter()
-                .enumerate()
-                .max_by_key(|(_, item)| {
-                    item.label.len() + item.detail.as_ref().map(|d| d.len()).unwrap_or(0)
-                })
-                .map(|(ix, _)| ix)
-                .unwrap_or(0);
-
             this.delegate_mut().query = self.query.clone();
             this.delegate_mut().set_items(items);
             this.set_selected_index(Some(IndexPath::new(selected)), window, cx);
@@ -417,7 +427,7 @@ impl CompletionMenu {
 }
 
 impl Render for CompletionMenu {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if !self.open {
             return Empty.into_any_element();
         }
@@ -430,8 +440,47 @@ impl Render for CompletionMenu {
         let Some(editor) = self.editor.upgrade() else {
             return Empty.into_any_element();
         };
+        // VENDOR EDIT — the longest row in the popover's own styling, measured here
+        // rather than when shown: this render runs inside the editor, so
+        // the font that measures it is the font that draws it.
+        if self.content_width.is_none() {
+            let longest = {
+                let delegate = self.list.read(cx).delegate();
+                delegate
+                    .items
+                    .iter()
+                    .enumerate()
+                    .max_by_key(|(_, item)| {
+                        item.label.len() + item.detail.as_ref().map_or(0, |d| d.len())
+                    })
+                    .map(|(ix, item)| {
+                        (
+                            ix,
+                            item.clone(),
+                            delegate.query.clone(),
+                            delegate.highlight.clone(),
+                        )
+                    })
+            };
+            self.content_width = longest.map(|(ix, item, query, highlight)| {
+                editor_popover("completion-menu-measure", cx)
+                    .child(CompletionMenuItem::new(ix, item, query, highlight))
+                    .into_any_element()
+                    .layout_as_root(
+                        gpui::size(
+                            gpui::AvailableSpace::MaxContent,
+                            gpui::AvailableSpace::MinContent,
+                        ),
+                        window,
+                        cx,
+                    )
+                    .width
+            });
+        }
+
         // The anchor is resolved in the popup's deferred prepaint from the
         // input's current-frame geometry; the content below is built there.
+        let content_width = self.content_width;
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
         let list = self.list.clone();
         let menu = cx.weak_entity();
@@ -464,6 +513,11 @@ impl Render for CompletionMenu {
                             // Each virtual row includes the menu's inter-item gap.
                             .pb_0p5()
                             .test_support()
+                            // VENDOR EDIT — as wide as the longest row, a little over for
+                            // the list's scrollbar gutter, up to the maximum.
+                            .when_some(content_width, |this, width| {
+                                this.w((width + px(24.)).min(max_width))
+                            })
                             .max_w(max_width)
                             // VENDOR EDIT — room for a label and its detail.
                             .min_w(px(220.))
