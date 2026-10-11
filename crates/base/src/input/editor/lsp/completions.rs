@@ -413,6 +413,8 @@ impl InputBaseState<EditorMode> {
                     editor.extras.context_menu_content.completion.items = completions;
                     // VENDOR EDIT — a fresh list starts with nothing chosen.
                     editor.extras.context_menu_content.completion.selected = None;
+                    // VENDOR EDIT — a list the provider produced hangs from the caret.
+                    editor.extras.context_menu_content.completion.anchor = None;
                     editor.extras.context_menu_content.completion.bump();
                     cx.notify();
                 })

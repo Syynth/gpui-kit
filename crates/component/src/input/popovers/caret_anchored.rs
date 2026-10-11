@@ -36,11 +36,13 @@ fn caret_top(geometry: PrepaintCaretGeometry) -> Pixels {
 fn fit_popup_origin(
     anchor: Point<Pixels>,
     popup_height: Pixels,
-    geometry: PrepaintCaretGeometry,
+    // VENDOR EDIT — the top of the line the popup hangs from (the caret's
+    // unless the popup is anchored at an offset).
+    line_top: Pixels,
     viewport_height: Pixels,
 ) -> Point<Pixels> {
     let space_below = viewport_height - anchor.y;
-    let space_above = caret_top(geometry) - CARET_GAP;
+    let space_above = line_top - CARET_GAP;
     if popup_height <= space_below || space_above <= space_below {
         return anchor;
     }
@@ -57,6 +59,8 @@ pub(crate) struct CaretAnchoredPopup {
     editor: WeakEntity<EditorState>,
     build: Box<dyn Fn(Point<Pixels>, &mut Window, &mut App) -> AnyElement>,
     content: Option<AnyElement>,
+    /// VENDOR EDIT — hang from this buffer offset's line instead of the caret.
+    offset: Option<usize>,
 }
 
 impl CaretAnchoredPopup {
@@ -68,7 +72,16 @@ impl CaretAnchoredPopup {
             editor,
             build: Box::new(build),
             content: None,
+            offset: None,
         }
+    }
+
+    /// VENDOR EDIT — hang from `offset`'s line, just below it, whatever the
+    /// caret does; `None` keeps the caret. Falls back to the caret while the
+    /// offset is not laid out.
+    pub(crate) fn at_offset(mut self, offset: Option<usize>) -> Self {
+        self.offset = offset;
+        self
     }
 }
 
@@ -111,7 +124,18 @@ impl Element for CaretAnchoredPopup {
         let Some(geometry) = editor.read(cx).prepaint_caret_geometry() else {
             return;
         };
-        let anchor = caret_popup_anchor(geometry);
+        // VENDOR EDIT — `range_to_bounds` answers in window coordinates, as
+        // the caret geometry does.
+        let at = self
+            .offset
+            .and_then(|offset| editor.read(cx).range_to_bounds(&(offset..offset)));
+        let (anchor, line_top) = match at {
+            Some(at) => (
+                Point::new(at.origin.x - CARET_GAP, at.bottom() + CARET_GAP),
+                at.top(),
+            ),
+            None => (caret_popup_anchor(geometry), caret_top(geometry)),
+        };
         let mut content = (self.build)(anchor, window, cx);
         let viewport = window.viewport_size();
         let size = content.layout_as_root(
@@ -122,7 +146,7 @@ impl Element for CaretAnchoredPopup {
             window,
             cx,
         );
-        let origin = fit_popup_origin(anchor, size.height, geometry, viewport.height);
+        let origin = fit_popup_origin(anchor, size.height, line_top, viewport.height);
         content.prepaint_at(origin, window, cx);
         self.content = Some(content);
     }

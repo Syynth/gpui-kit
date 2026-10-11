@@ -227,6 +227,9 @@ pub struct CompletionMenu {
     /// The list fills the popover, so without it the popover has no width
     /// of its own and falls to its minimum, cutting long rows off.
     content_width: Option<Pixels>,
+    /// VENDOR EDIT — the buffer offset the menu hangs from, when it was
+    /// opened somewhere other than the caret.
+    anchor: Option<usize>,
     editor: WeakEntity<EditorState>,
     list: Entity<ListState<ContextMenuDelegate>>,
     open: bool,
@@ -274,6 +277,7 @@ impl CompletionMenu {
             Self {
                 offset: 0,
                 content_width: None,
+                anchor: None,
                 editor: editor.downgrade(),
                 list,
                 open: false,
@@ -383,9 +387,11 @@ impl CompletionMenu {
         offset: usize,
         items: impl Into<Vec<CompletionItem>>,
         selected: usize,
+        anchor: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.anchor = anchor;
         let items = items.into();
         let selected = selected.min(items.len().saturating_sub(1));
         self.offset = offset;
@@ -481,13 +487,13 @@ impl Render for CompletionMenu {
         // The anchor is resolved in the popup's deferred prepaint from the
         // input's current-frame geometry; the content below is built there.
         let content_width = self.content_width;
+        let offset_anchor = self.anchor;
         let configured_max = editor.read(cx).lsp().completion_menu.max_width;
         let list = self.list.clone();
         let menu = cx.weak_entity();
 
-        deferred(CaretAnchoredPopup::new(
-            self.editor.clone(),
-            move |anchor, window, cx| {
+        deferred(
+            CaretAnchoredPopup::new(self.editor.clone(), move |anchor, window, cx| {
                 // `anchor` is in window coordinates, from the current frame.
                 let max_width = configured_max.min(window.bounds().size.width - anchor.x);
                 let vertical_layout =
@@ -552,8 +558,10 @@ impl Render for CompletionMenu {
                         }
                     })
                     .into_any_element()
-            },
-        ))
+            })
+            // VENDOR EDIT — an anchored menu hangs from its offset's line instead.
+            .at_offset(offset_anchor),
+        )
         .with_priority(gpui_base::POPUP_PRIORITY)
         .into_any_element()
     }
@@ -595,7 +603,7 @@ mod tests {
             });
             menu.update(cx, |menu, cx| {
                 menu.update_query(0, "c");
-                menu.show(1, old_items, 0, window, cx);
+                menu.show(1, old_items, 0, None, window, cx);
                 // The overlay observes the old request being hidden while a
                 // replacement request is pending. Its deferred dismissal must
                 // not act on the replacement response that arrives next.
