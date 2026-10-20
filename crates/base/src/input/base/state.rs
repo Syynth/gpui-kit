@@ -4,12 +4,12 @@
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
 use gpui::TextAlign;
 use gpui::{
-    Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point,
-    Render, ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, UTF16Selection, WeakFocusHandle, Window, actions, div, point,
-    prelude::FluentBuilder as _, px,
+    Action, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, Edges, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, Hsla, InteractiveElement as _,
+    IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollEvent, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, UTF16Selection, WeakFocusHandle,
+    Window, actions, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui::{Autocapitalize, TextInputAction, TextInputConfiguration};
 use ropey::{Rope, RopeSlice};
@@ -22,8 +22,16 @@ use sum_tree::Bias;
 use unicode_segmentation::*;
 
 use super::{
-    DiagnosticSet, DisplayMap, FoldPlaceholderRenderer, InputContextMenuCapabilities,
-    InputEditorStyle, InputHighlighterFactory, MASK_CHAR, MaskPattern, NativeMenu, NumberStep,
+    DiagnosticSet,
+    DisplayMap,
+    FoldPlaceholderRenderer,
+    InputContextMenuCapabilities,
+    InputEditorStyle,
+    InputHighlighterFactory,
+    MASK_CHAR,
+    MaskPattern,
+    NativeMenu,
+    NumberStep,
     WrappingIndent,
     blink_cursor::BlinkCursor,
     change::Change,
@@ -32,6 +40,8 @@ use super::{
         EditorScrollbar, EditorScrollbarSnapshot, LongestLineKey, OverviewRulerRows, TextElement,
         clamp_horizontal_scroll_offset, line_number_digits_width, line_number_len,
     },
+    // VENDOR EDIT — copy records the indent a block was copied at; paste re-indents.
+    indent::{CopiedIndent, reindent_paste},
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
@@ -3475,9 +3485,34 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let texts = self.selected_texts();
+        cx.write_to_clipboard(self.clipboard_item_for_selection());
+    }
 
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+    /// VENDOR EDIT — the selections as a clipboard item: their texts joined by
+    /// newlines, as upstream copies them. A code editor copying one selection
+    /// also records the indent of the line it starts on, for
+    /// [`Self::insert_clipboard`] to re-indent the block by where it lands.
+    fn clipboard_item_for_selection(&self) -> ClipboardItem {
+        let texts = self.selected_texts();
+        let text = texts.join("\n");
+        let single = self.selections.iter().filter(|sel| !sel.is_empty()).count() == 1;
+        if !self.is_code_editor() || !single {
+            return ClipboardItem::new_string(text);
+        }
+        let Some(start) = self
+            .selections
+            .iter()
+            .find(|sel| !sel.is_empty())
+            .map(|sel| sel.start)
+        else {
+            return ClipboardItem::new_string(text);
+        };
+        let row = self.text.offset_to_point(start).row;
+        let first_line_indent = self
+            .mode
+            .tab_size()
+            .indent_count(&self.text.slice_line(row));
+        ClipboardItem::new_string_with_json_metadata(text, CopiedIndent { first_line_indent })
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -3485,9 +3520,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let texts = self.selected_texts();
-
-        cx.write_to_clipboard(ClipboardItem::new_string(texts.join("\n")));
+        cx.write_to_clipboard(self.clipboard_item_for_selection());
 
         self.undo_manager.set_pending_intent(EditIntent::Atomic);
         self.replace_text_in_range_silent(None, "", window, cx);
@@ -3562,6 +3595,28 @@ impl<M: InputModeKind> InputBaseState<M> {
             new_text = new_text.replace('\n', "");
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             return;
+        }
+
+        // VENDOR EDIT — with one cursor, a code editor re-indents a pasted
+        // block to where it lands (by the indent it was copied at, when the
+        // copy recorded it). With several, each would land at its own depth,
+        // so the text goes in as upstream inserts it.
+        if self.is_code_editor() && self.selections.is_single() {
+            let copied = match clipboard.entries() {
+                [ClipboardEntry::String(entry)] => entry.metadata_json::<CopiedIndent>(),
+                _ => None,
+            };
+            let start = self.selected_range().start;
+            let line_start = self
+                .text
+                .line_start_offset(self.text.offset_to_point(start).row);
+            let prefix = self.text.slice(line_start..start).to_string();
+            new_text = reindent_paste(
+                &new_text,
+                &prefix,
+                copied.map(|c| c.first_line_indent),
+                self.mode.tab_size(),
+            );
         }
 
         // Distribute one clipboard line per selection when the counts match.
@@ -11049,6 +11104,48 @@ mod tests {
                 state.set_selected_range(7..7, cx);
                 state.home(&MoveHome, window, cx);
                 assert_eq!(state.cursor(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_block_copied_after_its_indent_pastes_back_at_another_depth(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let source = "x {\n  a {\n    b\n  }\n  \n}";
+                state.set_value(source, window, cx);
+                // From `a` to the end of `}`: the copy starts after the indent.
+                state.set_selected_range(6..19, cx);
+                state.copy(&Copy, window, cx);
+
+                // Into the blank line, whose caret sits one level deep.
+                state.set_selected_range(22..22, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(
+                    state.value(),
+                    "x {\n  a {\n    b\n  }\n  a {\n    b\n  }\n}"
+                );
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), source, "one undo takes the paste back");
+
+                // Only the recorded indent says `b` sat a level deeper than `}`.
+                state.set_selected_range(14..19, cx);
+                state.copy(&Copy, window, cx);
+                state.set_selected_range(22..22, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "x {\n  a {\n    b\n  }\n    b\n  }\n}");
+                state.undo(&Undo, window, cx);
+                state.set_selected_range(6..19, cx);
+                state.copy(&Copy, window, cx);
+
+                // At column 0 of the last line, the block moves out a level.
+                state.set_selected_range(source.len() - 1..source.len() - 1, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "x {\n  a {\n    b\n  }\n  \na {\n  b\n}}");
             });
         });
     }
