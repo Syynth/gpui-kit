@@ -4,8 +4,8 @@ use crate::input::{
     layout::LastLayout, mode::LayoutMode,
 };
 use gpui::{
-    Bounds, Context, EntityInputHandler as _, Hsla, Path, PathBuilder, Pixels, SharedString,
-    TextRun, TextStyle, Window, point, px,
+    Bounds, Context, Hsla, Path, PathBuilder, Pixels, SharedString, TextRun, TextStyle, Window,
+    point, px,
 };
 use ropey::RopeSlice;
 
@@ -335,6 +335,22 @@ impl<M: InputModeKind> InputBaseState<M> {
         self.outdent(true, window, cx);
     }
 
+    /// Where a block indent or outdent stops: the selection's end, except
+    /// that a selection ending at column 0 (as Shift-Down leaves it) does not
+    /// reach into that line.
+    fn end_of_lines_of_selection(&self, start_of_lines: usize) -> usize {
+        let end = self.selected_range.end;
+        let at_line_start = self
+            .text
+            .line_start_offset(self.text.offset_to_point(end).row)
+            == end;
+        if !self.selected_range.is_empty() && end > start_of_lines && at_line_start {
+            end - 1
+        } else {
+            end
+        }
+    }
+
     pub(super) fn indent(&mut self, block: bool, window: &mut Window, cx: &mut Context<Self>) {
         if !self.is_multi_line() || !self.mode.is_indentable() {
             cx.propagate();
@@ -348,18 +364,18 @@ impl<M: InputModeKind> InputBaseState<M> {
 
         if is_selected || block {
             let start_offset = self.start_of_line_of_selection(window, cx);
+            let end_offset = self.end_of_lines_of_selection(start_offset);
             let mut offset = start_offset;
 
-            let selected_text = self
-                .text_for_range(
-                    self.range_to_utf16(&(offset..selected_range.end)),
-                    &mut None,
-                    window,
-                    cx,
-                )
-                .unwrap_or("".into());
+            let selected_text = self.text.slice(start_offset..end_offset).to_string();
+            let several = selected_text.contains('\n');
 
             for line in selected_text.split('\n') {
+                // Indenting a run of lines leaves its empty ones empty.
+                if several && line.trim_end_matches('\r').is_empty() {
+                    offset += line.len() + 1;
+                    continue;
+                }
                 self.replace_text_in_range_silent(
                     Some(self.range_to_utf16(&(offset..offset))),
                     &tab_indent,
@@ -399,39 +415,31 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         };
 
-        let tab_indent = self.mode.tab_size().to_string();
+        let tab = self.mode.tab_size();
         let selected_range = self.selected_range;
         let mut removed_len = 0;
         let is_selected = !self.selected_range.is_empty();
 
         if is_selected || block {
             let start_offset = self.start_of_line_of_selection(window, cx);
+            let end_offset = self.end_of_lines_of_selection(start_offset);
             let mut offset = start_offset;
 
-            let selected_text = self
-                .text_for_range(
-                    self.range_to_utf16(&(offset..selected_range.end)),
-                    &mut None,
-                    window,
-                    cx,
-                )
-                .unwrap_or("".into());
+            let selected_text = self.text.slice(start_offset..end_offset).to_string();
 
             for line in selected_text.split('\n') {
-                if line.starts_with(tab_indent.as_ref()) {
+                let len = outdent_len(line, tab);
+                if len > 0 {
                     self.replace_text_in_range_silent(
-                        Some(self.range_to_utf16(&(offset..offset + tab_indent.len()))),
+                        Some(self.range_to_utf16(&(offset..offset + len))),
                         "",
                         window,
                         cx,
                     );
-                    removed_len += tab_indent.len();
-
-                    // +1 for "\n"
-                    offset += line.len().saturating_sub(tab_indent.len()) + 1;
-                } else {
-                    offset += line.len() + 1;
+                    removed_len += len;
                 }
+                // +1 for "\n"
+                offset += line.len() - len + 1;
             }
 
             if is_selected {
@@ -444,28 +452,46 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
         } else {
             // Selected none
-            let start_offset = self.selected_range.start;
-            let offset = self.start_of_line_of_selection(window, cx);
-            let offset = self.offset_from_utf16(self.offset_to_utf16(offset));
-
-            if self
+            let cursor = self.selected_range.start;
+            let line_start = self
                 .text
-                .slice(offset..self.text.len())
-                .chars()
-                .take(tab_indent.chars().count())
-                .eq(tab_indent.chars())
-            {
+                .line_start_offset(self.text.offset_to_point(cursor).row);
+            let line = self
+                .text
+                .slice(
+                    line_start
+                        ..self
+                            .text
+                            .line_end_offset(self.text.offset_to_point(cursor).row),
+                )
+                .to_string();
+            let len = outdent_len(&line, tab);
+            if len > 0 {
                 self.replace_text_in_range_silent(
-                    Some(self.range_to_utf16(&(offset..offset + tab_indent.len()))),
+                    Some(self.range_to_utf16(&(line_start..line_start + len))),
                     "",
                     window,
                     cx,
                 );
-                removed_len = tab_indent.len();
-                let new_offset = start_offset.saturating_sub(removed_len);
+                // A caret inside the removed indent lands where it began.
+                let new_offset = cursor.saturating_sub(len).max(line_start);
                 self.selected_range = (new_offset..new_offset).into();
             }
         }
+    }
+}
+
+/// How much one outdent takes off the front of `line`: a tab, or up to a
+/// tab's width of spaces -- so a line indented by less than a full level
+/// still comes out to column 0.
+fn outdent_len(line: &str, tab: TabSize) -> usize {
+    if line.starts_with('\t') {
+        1
+    } else {
+        line.bytes()
+            .take(tab.tab_size)
+            .take_while(|b| *b == b' ')
+            .count()
     }
 }
 

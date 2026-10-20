@@ -1529,43 +1529,27 @@ impl<M: InputModeKind> InputBaseState<M> {
         line
     }
 
-    /// Get indent string of next line.
+    /// The indent Enter gives the new line: the current line's, up to where
+    /// the break goes.
     ///
-    /// To get current and next line indent, to return more depth one.
+    /// Read from the logical line, not the soft-wrapped row the caret is on,
+    /// whose start is mid-sentence. And cut at the caret: a break inside the
+    /// indentation carries the rest of it down with the text, so the new line
+    /// needs only what precedes the caret.
     pub(super) fn indent_of_next_line(&mut self) -> String {
         if self.is_single_line() {
             return "".into();
         }
 
-        let mut current_indent = String::new();
-        let mut next_indent = String::new();
-        let current_line_start_pos = self.start_of_line();
-        let next_line_start_pos = self.end_of_line();
-        for c in self.text.slice(current_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            current_indent.push(c);
-        }
-
-        for c in self.text.slice(next_line_start_pos..).chars() {
-            if !c.is_whitespace() {
-                break;
-            }
-            if c == '\n' || c == '\r' {
-                break;
-            }
-            next_indent.push(c);
-        }
-
-        if next_indent.len() > current_indent.len() {
-            return next_indent;
-        } else {
-            return current_indent;
-        }
+        let at = self.selected_range.start;
+        let line_start = self
+            .text
+            .line_start_offset(self.text.offset_to_point(at).row);
+        self.text
+            .slice(line_start..at)
+            .chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .collect()
     }
 
     pub(super) fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -5286,6 +5270,75 @@ mod tests {
                 state.set_selected_range(7..7, cx);
                 state.home(&MoveHome, window, cx);
                 assert_eq!(state.cursor(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn enter_inside_the_indent_does_not_double_it(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        let enter = Enter {
+            secondary: false,
+            shift: false,
+        };
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("    foo", window, cx);
+                state.set_selected_range(2..2, cx);
+                state.enter(&enter, window, cx);
+                assert_eq!(state.value(), "  \n    foo");
+                assert_eq!(state.cursor(), 5);
+
+                // At the end of the line, the whole indent carries on.
+                state.set_value("    foo", window, cx);
+                state.set_selected_range(7..7, cx);
+                state.enter(&enter, window, cx);
+                assert_eq!(state.value(), "    foo\n    ");
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn tab_on_lines_selected_with_shift_down_leaves_the_next_line_alone(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("a\n\nb\nc", window, cx);
+                // `a`, the empty line and `b`, ending at column 0 of `c`.
+                state.set_selected_range(0..5, cx);
+                state.indent(false, window, cx);
+                assert_eq!(state.value(), "  a\n\n  b\nc", "empty lines stay empty");
+                assert_eq!(state.selected_range, (0..9).into());
+
+                state.outdent(false, window, cx);
+                assert_eq!(state.value(), "a\n\nb\nc");
+                assert_eq!(state.selected_range, (0..5).into());
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn shift_tab_takes_a_partial_indent_to_column_zero(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value(" x\n   y", window, cx);
+                state.set_selected_range(0..7, cx);
+                state.outdent(false, window, cx);
+                assert_eq!(state.value(), "x\n y");
+
+                // With no selection, the caret keeps its place in the text.
+                state.set_value("   y", window, cx);
+                state.set_selected_range(4..4, cx);
+                state.outdent(false, window, cx);
+                assert_eq!(state.value(), " y");
+                assert_eq!(state.cursor(), 2);
             });
         });
     }
