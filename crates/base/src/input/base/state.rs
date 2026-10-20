@@ -1944,7 +1944,8 @@ impl<M: InputModeKind> InputBaseState<M> {
     ) {
         self.undo_manager.break_transaction_coalescing();
         self.select_all_cursors_to(
-            |s, sel| s.start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
+            // VENDOR EDIT — a code editor stops at the indent first.
+            |s, sel| s.smart_start_of_line_at(sel.cursor_offset(), s.line_end_affinity_for(sel)),
             cx,
         );
     }
@@ -2073,6 +2074,44 @@ impl<M: InputModeKind> InputBaseState<M> {
         }
 
         logical_start
+    }
+
+    /// VENDOR EDIT — where Home / Cmd-Left lands from `offset`:
+    /// [`Self::start_of_line_at`], except that a code editor stops at the end
+    /// of the line's indentation first, as VS Code does. Pressed there, it
+    /// falls through to column 0; pressed at column 0, it goes back to the
+    /// indent.
+    ///
+    /// A soft-wrapped continuation row still goes to its own start first:
+    /// the indent belongs to the line's first row.
+    pub(super) fn smart_start_of_line_at(&self, offset: usize, line_end_affinity: bool) -> usize {
+        let start = self.start_of_line_at(offset, line_end_affinity);
+        if !self.is_code_editor() {
+            return start;
+        }
+
+        let row = self.text.offset_to_point(offset).row;
+        let logical_start = self.text.line_start_offset(row);
+        if start != logical_start {
+            // `start_of_line_at` stopped at a wrapped row's start.
+            return start;
+        }
+
+        let line_end = self.text.line_end_offset(row);
+        let indent_len: usize = self
+            .text
+            .slice(logical_start..line_end)
+            .chars()
+            .take_while(|c| matches!(c, ' ' | '\t'))
+            .map(char::len_utf8)
+            .sum();
+        let indent_end = logical_start + indent_len;
+        // A whitespace-only line has no indent to stop at.
+        if indent_end == line_end || offset == indent_end {
+            logical_start
+        } else {
+            indent_end
+        }
     }
 
     /// Get end of line byte offset for the given `offset`.
@@ -10941,6 +10980,77 @@ mod tests {
         editor
             .input
             .read_with(&mut editor_cx, |state, _| assert!(state.soft_wrap));
+    }
+
+    #[gpui::test]
+    fn home_stops_at_the_indent_before_column_zero(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("x\n    foo", window, cx);
+                state.set_selected_range(9..9, cx);
+
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 6, "the end of the indent first");
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 2, "then column 0");
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 6, "and back");
+
+                // Inside the indent, the indent's end is still the stop.
+                state.set_selected_range(4..4, cx);
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 6);
+
+                // A whitespace-only line has no indent to stop at.
+                state.set_value("x\n    ", window, cx);
+                state.set_selected_range(6..6, cx);
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 2);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn select_to_start_of_line_leaves_the_indent_out(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("\t  foo bar", window, cx);
+                state.set_selected_range(10..10, cx);
+
+                state.select_to_start_of_line(&SelectToStartOfLine, window, cx);
+                assert_eq!(
+                    state.text.slice(state.selected_range()).to_string(),
+                    "foo bar"
+                );
+                state.select_to_start_of_line(&SelectToStartOfLine, window, cx);
+                assert_eq!(
+                    state.text.slice(state.selected_range()).to_string(),
+                    "\t  foo bar",
+                    "a second press takes the indent too"
+                );
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn home_outside_a_code_editor_goes_to_column_zero(cx: &mut TestAppContext) {
+        let input_view = InputView::build_textarea(cx, |state| state);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                state.set_value("    foo", window, cx);
+                state.set_selected_range(7..7, cx);
+                state.home(&MoveHome, window, cx);
+                assert_eq!(state.cursor(), 0);
+            });
+        });
     }
 
     /// Parse a cursor spec into `(text, cursor_offsets)`. Non-empty lines are
