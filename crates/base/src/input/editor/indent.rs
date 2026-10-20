@@ -49,6 +49,111 @@ impl TabSize {
     }
 }
 
+impl TabSize {
+    /// `width` columns of indentation, in this tab setting's characters.
+    fn indent_string(&self, width: usize) -> String {
+        if self.hard_tabs && self.tab_size > 0 {
+            "\t".repeat(width / self.tab_size) + &" ".repeat(width % self.tab_size)
+        } else {
+            " ".repeat(width)
+        }
+    }
+}
+
+/// What a code editor's copy records beside the text, so a paste can put
+/// the block back together at another depth.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct CopiedIndent {
+    /// The indent width, in columns, of the line the copy started on. A copy
+    /// that starts after the indent leaves it out of the text, so the text
+    /// alone cannot say how deep its first line sat.
+    pub(crate) first_line_indent: usize,
+}
+
+/// Re-indent multi-line pasted `text` to where it lands.
+///
+/// `prefix` is the text between the start of the caret's line and the
+/// caret, and `first_line_indent` what the copy recorded (`None` for text
+/// from elsewhere). Every line keeps its indent relative to the block's
+/// shallowest line, and that line moves to the caret's depth: the caret's
+/// own column when it sits in the indentation, else its line's indent.
+///
+/// Left as-is: single-line text, and whole lines (their indent included)
+/// pasted at column 0, where the caret says nothing about the depth wanted.
+pub(crate) fn reindent_paste(
+    text: &str,
+    prefix: &str,
+    first_line_indent: Option<usize>,
+    tab: TabSize,
+) -> String {
+    if !text.contains('\n') {
+        return text.to_owned();
+    }
+    let is_indent = |c: char| c == ' ' || c == '\t';
+    let is_blank = |line: &str| line.chars().all(|c| c.is_whitespace());
+    let width = |line: &str| tab.indent_count(&RopeSlice::from(line));
+
+    let lines: Vec<&str> = text.split('\n').collect();
+    let first = lines[0];
+    let first_has_indent = first.starts_with(is_indent);
+    if prefix.is_empty() && first_has_indent {
+        return text.to_owned();
+    }
+
+    // The first line's real depth: recorded, or readable when the copy
+    // took its indent along; otherwise unknown and left out of the base.
+    let first_width = if is_blank(first) {
+        None
+    } else {
+        first_line_indent.or(first_has_indent.then(|| width(first)))
+    };
+    let Some(base) = first_width
+        .into_iter()
+        .chain(lines[1..].iter().filter(|l| !is_blank(l)).map(|l| width(l)))
+        .min()
+    else {
+        return text.to_owned();
+    };
+
+    let in_indent = prefix.chars().all(is_indent);
+    let target = if in_indent {
+        prefix
+    } else {
+        &prefix[..prefix.len() - prefix.trim_start_matches(is_indent).len()]
+    };
+
+    let mut out = String::with_capacity(text.len());
+    // The caret already stands at the target depth, so the first line
+    // brings only what it had beyond the base.
+    match first_width {
+        Some(w) if in_indent => {
+            out.push_str(&tab.indent_string(w - base));
+            out.push_str(first.trim_start_matches(is_indent));
+        }
+        _ => out.push_str(first),
+    }
+    let last = lines.len() - 1;
+    for (i, line) in lines.iter().enumerate().skip(1) {
+        out.push('\n');
+        if is_blank(line) {
+            // A blank line stays blank, keeping only its `\r`. The last one
+            // is where whatever followed the caret continues, at the depth
+            // the caret was at.
+            if i == last {
+                out.push_str(target);
+            }
+            if line.ends_with('\r') {
+                out.push('\r');
+            }
+            continue;
+        }
+        out.push_str(target);
+        out.push_str(&tab.indent_string(width(line) - base));
+        out.push_str(line.trim_start_matches(is_indent));
+    }
+    out
+}
+
 impl LayoutMode {
     /// Whether this layout indents blocks.
     ///
@@ -368,7 +473,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 mod tests {
     use ropey::RopeSlice;
 
-    use super::TabSize;
+    use super::{TabSize, reindent_paste};
 
     #[test]
     fn test_tab_size() {
@@ -393,6 +498,93 @@ mod tests {
             hard_tabs: true,
         };
         assert_eq!(tab.to_string(), "\t");
+    }
+
+    fn spaces(n: usize) -> TabSize {
+        TabSize {
+            tab_size: n,
+            hard_tabs: false,
+        }
+    }
+
+    #[test]
+    fn a_block_copied_after_its_indent_lands_at_the_caret_depth() {
+        // Copied from "    a {" starting at `a`, pasted two levels deep.
+        let text = "a {\n        b\n    }";
+        assert_eq!(
+            reindent_paste(text, "        ", Some(4), spaces(4)),
+            "a {\n            b\n        }"
+        );
+        // And back out to the top.
+        assert_eq!(
+            reindent_paste(text, "", Some(4), spaces(4)),
+            "a {\n    b\n}"
+        );
+    }
+
+    #[test]
+    fn without_a_record_the_later_lines_set_the_base() {
+        let text = "a {\n    b\n}";
+        assert_eq!(
+            reindent_paste(text, "    ", None, spaces(4)),
+            "a {\n        b\n    }"
+        );
+    }
+
+    #[test]
+    fn whole_lines_lose_the_indent_the_caret_already_supplies() {
+        let text = "    a\n        b\n";
+        assert_eq!(
+            reindent_paste(text, "  ", Some(4), spaces(4)),
+            "a\n      b\n  ",
+            "the last line is where the text after the caret continues"
+        );
+        // A first line deeper than the rest keeps its extra.
+        assert_eq!(
+            reindent_paste("        b\n    }", "  ", None, spaces(4)),
+            "    b\n  }"
+        );
+    }
+
+    #[test]
+    fn whole_lines_at_column_zero_and_single_lines_paste_as_copied() {
+        assert_eq!(
+            reindent_paste("    a\n        b\n", "", Some(4), spaces(4)),
+            "    a\n        b\n"
+        );
+        assert_eq!(
+            reindent_paste("    foo", "  ", Some(4), spaces(4)),
+            "    foo"
+        );
+    }
+
+    #[test]
+    fn mid_line_the_block_follows_its_line() {
+        assert_eq!(
+            // Copied from "    let a = x\n    y", into a line one level deeper.
+            reindent_paste("x\n    y", "        let a = ", Some(4), spaces(4)),
+            "x\n        y"
+        );
+    }
+
+    #[test]
+    fn blank_lines_stay_blank_and_crlf_survives() {
+        assert_eq!(
+            reindent_paste("a\r\n  \r\n    b\r\nc", "    ", Some(0), spaces(4)),
+            "a\r\n\r\n        b\r\n    c"
+        );
+    }
+
+    #[test]
+    fn hard_tabs_are_rewritten_in_tabs() {
+        let tab = TabSize {
+            tab_size: 4,
+            hard_tabs: true,
+        };
+        assert_eq!(
+            reindent_paste("a\n      b", "\t", Some(0), tab),
+            "a\n\t\t  b"
+        );
     }
 
     #[test]

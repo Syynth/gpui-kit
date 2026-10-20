@@ -4,11 +4,12 @@
 //! https://github.com/zed-industries/zed/blob/main/crates/gpui/examples/input.rs
 use gpui::TextAlign;
 use gpui::{
-    Action, App, AppContext, Bounds, ClipboardItem, Context, Edges, Entity, EntityInputHandler,
-    EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, KeyBinding,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString, Styled as _, Subscription,
-    UTF16Selection, Window, actions, div, point, prelude::FluentBuilder as _, px,
+    Action, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, Context, Edges, Entity,
+    EntityInputHandler, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString,
+    Styled as _, Subscription, UTF16Selection, Window, actions, div, point,
+    prelude::FluentBuilder as _, px,
 };
 use ropey::{Rope, RopeSlice};
 use serde::Deserialize;
@@ -25,6 +26,7 @@ use super::{
     blink_cursor::BlinkCursor,
     change::Change,
     element::{EditorScrollbar, EditorScrollbarSnapshot, TextElement},
+    indent::{CopiedIndent, reindent_paste},
     kind::InputModeKind,
     mask_pattern::normalize_number_input,
     mode::LayoutMode,
@@ -2080,8 +2082,25 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
+        cx.write_to_clipboard(self.clipboard_item_for_selection());
+    }
+
+    /// The selection as a clipboard item. A code editor records the indent
+    /// of the line the copy starts on, for [`Self::paste`] to re-indent by.
+    fn clipboard_item_for_selection(&self) -> ClipboardItem {
         let selected_text = self.text.slice(self.selected_range).to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+        if !self.is_code_editor() {
+            return ClipboardItem::new_string(selected_text);
+        }
+        let row = self.text.offset_to_point(self.selected_range.start).row;
+        let first_line_indent = self
+            .mode
+            .tab_size()
+            .indent_count(&self.text.slice_line(row));
+        ClipboardItem::new_string_with_json_metadata(
+            selected_text,
+            CopiedIndent { first_line_indent },
+        )
     }
 
     pub(super) fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
@@ -2089,8 +2108,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             return;
         }
 
-        let selected_text = self.text.slice(self.selected_range).to_string();
-        cx.write_to_clipboard(ClipboardItem::new_string(selected_text));
+        cx.write_to_clipboard(self.clipboard_item_for_selection());
 
         self.undo_manager.pending_intent = Some(EditIntent::Atomic);
         self.replace_text_in_range_silent(None, "", window, cx);
@@ -2098,7 +2116,24 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(clipboard) = cx.read_from_clipboard() {
-            let new_text = clipboard.text().unwrap_or_default();
+            let mut new_text = clipboard.text().unwrap_or_default();
+            if self.is_code_editor() && self.is_multi_line() {
+                let copied = match clipboard.entries() {
+                    [ClipboardEntry::String(entry)] => entry.metadata_json::<CopiedIndent>(),
+                    _ => None,
+                };
+                let start = self.selected_range.start;
+                let line_start = self
+                    .text
+                    .line_start_offset(self.text.offset_to_point(start).row);
+                let prefix = self.text.slice(line_start..start).to_string();
+                new_text = reindent_paste(
+                    &new_text,
+                    &prefix,
+                    copied.map(|c| c.first_line_indent),
+                    self.mode.tab_size(),
+                );
+            }
             self.undo_manager.pending_intent = Some(EditIntent::Atomic);
             self.replace_text_in_range_silent(None, &new_text, window, cx);
             self.scroll_to(self.cursor(), None, cx);
@@ -5251,6 +5286,48 @@ mod tests {
                 state.set_selected_range(7..7, cx);
                 state.home(&MoveHome, window, cx);
                 assert_eq!(state.cursor(), 0);
+            });
+        });
+    }
+
+    #[gpui::test]
+    fn a_block_copied_after_its_indent_pastes_back_at_another_depth(cx: &mut TestAppContext) {
+        let input_view = InputView::new(cx);
+        let mut cx = VisualTestContext::from_window(input_view.window_handle.into(), cx);
+        let input = input_view.input;
+        cx.update(|window, cx| {
+            input.update(cx, |state, cx| {
+                let source = "x {\n  a {\n    b\n  }\n  \n}";
+                state.set_value(source, window, cx);
+                // From `a` to the end of `}`: the copy starts after the indent.
+                state.set_selected_range(6..19, cx);
+                state.copy(&Copy, window, cx);
+
+                // Into the blank line, whose caret sits one level deep.
+                state.set_selected_range(22..22, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(
+                    state.value(),
+                    "x {\n  a {\n    b\n  }\n  a {\n    b\n  }\n}"
+                );
+
+                state.undo(&Undo, window, cx);
+                assert_eq!(state.value(), source, "one undo takes the paste back");
+
+                // Only the recorded indent says `b` sat a level deeper than `}`.
+                state.set_selected_range(14..19, cx);
+                state.copy(&Copy, window, cx);
+                state.set_selected_range(22..22, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "x {\n  a {\n    b\n  }\n    b\n  }\n}");
+                state.undo(&Undo, window, cx);
+                state.set_selected_range(6..19, cx);
+                state.copy(&Copy, window, cx);
+
+                // At column 0 of the last line, the block moves out a level.
+                state.set_selected_range(source.len() - 1..source.len() - 1, cx);
+                state.paste(&Paste, window, cx);
+                assert_eq!(state.value(), "x {\n  a {\n    b\n  }\n  \na {\n  b\n}}");
             });
         });
     }
