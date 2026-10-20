@@ -406,7 +406,15 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut rows: std::collections::HashSet<usize> = std::collections::HashSet::new();
         for sel in self.selections.iter() {
             let start_row = self.text.offset_to_point(sel.start).row;
-            let end_row = self.text.offset_to_point(sel.end).row;
+            let mut end_row = self.text.offset_to_point(sel.end).row;
+            // VENDOR EDIT — a selection that ends at column 0 of a line (whole
+            // lines, selected with their newline) does not take that line.
+            if !sel.is_empty()
+                && end_row > start_row
+                && self.text.line_start_offset(end_row) == sel.end
+            {
+                end_row -= 1;
+            }
             for row in start_row..=end_row {
                 rows.insert(row);
             }
@@ -415,22 +423,26 @@ impl<M: InputModeKind> InputBaseState<M> {
         let mut rows: Vec<usize> = rows.into_iter().collect();
         rows.sort_unstable();
 
+        let several = rows.len() > 1;
         let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
         for row in rows {
             let line_start = self.text.line_start_offset(row);
+            let line = self.text.slice_line(row).to_string();
             match direction {
                 IndentDirection::Indent => {
+                    // VENDOR EDIT — indenting a run of lines leaves its empty
+                    // ones empty.
+                    if several && line.trim_end_matches('\r').is_empty() {
+                        continue;
+                    }
                     edits.push((line_start..line_start, tab_indent.to_string()));
                 }
                 IndentDirection::Outdent => {
-                    if self
-                        .text
-                        .slice(line_start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        edits.push((line_start..line_start + tab_len, String::new()));
+                    // VENDOR EDIT — a tab, or up to a tab's width of spaces,
+                    // not only an exact tab's worth.
+                    let len = outdent_len(&line, self.mode.tab_size());
+                    if len > 0 {
+                        edits.push((line_start..line_start + len, String::new()));
                     }
                 }
             }
@@ -444,10 +456,15 @@ impl<M: InputModeKind> InputBaseState<M> {
             }
             IndentDirection::Outdent => {
                 let preceding = edits.partition_point(|(range, _)| range.end <= offset);
+                // VENDOR EDIT — removals vary in length now (`outdent_len`).
+                let removed: usize = edits[..preceding]
+                    .iter()
+                    .map(|(range, _)| range.len())
+                    .sum();
                 let partial = edits
                     .get(preceding)
                     .map_or(0, |(range, _)| offset.saturating_sub(range.start));
-                offset - preceding * tab_len - partial
+                offset - removed - partial
             }
         };
         let new_selections = self
@@ -484,14 +501,11 @@ impl<M: InputModeKind> InputBaseState<M> {
                 IndentDirection::Outdent => {
                     let row = self.text.offset_to_point(cursor).row;
                     let start = self.text.line_start_offset(row);
-                    if self
-                        .text
-                        .slice(start..)
-                        .chars()
-                        .take(tab_indent.chars().count())
-                        .eq(tab_indent.chars())
-                    {
-                        ranges.push(start..start + tab_len);
+                    // VENDOR EDIT — a tab, or up to a tab's width of spaces.
+                    let len =
+                        outdent_len(&self.text.slice_line(row).to_string(), self.mode.tab_size());
+                    if len > 0 {
+                        ranges.push(start..start + len);
                     }
                 }
             }
@@ -549,6 +563,20 @@ impl<M: InputModeKind> InputBaseState<M> {
 enum IndentDirection {
     Indent,
     Outdent,
+}
+
+/// How much one outdent takes off the front of `line`: a tab, or up to a
+/// tab's width of spaces -- so a line indented by less than a full level
+/// still comes out to column 0.
+fn outdent_len(line: &str, tab: TabSize) -> usize {
+    if line.starts_with('\t') {
+        1
+    } else {
+        line.bytes()
+            .take(tab.tab_size)
+            .take_while(|b| *b == b' ')
+            .count()
+    }
 }
 
 #[cfg(test)]
