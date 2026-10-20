@@ -257,7 +257,7 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     pub(super) fn home(&mut self, _: &MoveHome, _: &mut Window, cx: &mut Context<Self>) {
         self.pause_blink_cursor(cx);
-        let offset = self.start_of_line();
+        let offset = self.smart_start_of_line();
         self.move_to(offset, Some(MoveDirection::Up), cx);
     }
 
