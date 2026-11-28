@@ -474,6 +474,8 @@ pub struct InputBaseState<M: InputModeKind> {
     pub(super) replaceable: bool,
     pub(super) soft_wrap: bool,
     pub(super) min_line_number_digits: usize,
+    /// VENDOR EDIT — whether the active line is marked at all.
+    pub(super) active_line_highlight: bool,
     pub(super) wrapping_indent: WrappingIndent,
     pub(super) scroll_beyond_last_line: Option<usize>,
     pub(super) cursor_surrounding_lines: Option<usize>,
@@ -1002,6 +1004,7 @@ impl<M: InputModeKind> InputBaseState<M> {
             replaceable: true,
             soft_wrap: true,
             min_line_number_digits: 0,
+            active_line_highlight: true,
             wrapping_indent: WrappingIndent::default(),
             scroll_beyond_last_line: None,
             cursor_surrounding_lines: None,
@@ -14126,6 +14129,24 @@ impl InputBaseState<crate::input::EditorMode> {
             *l = line_number;
         }
         cx.notify();
+    }
+
+    /// VENDOR EDIT — mark the active line (its band and its line number) at
+    /// all. On by default; off suits an editor showing text to read rather
+    /// than edit, where the caret's line is not news. Independent of
+    /// [`Self::active_line_only_when_focused`], which only applies while it
+    /// is on.
+    pub fn active_line_highlight(mut self, highlight: bool) -> Self {
+        self.active_line_highlight = highlight;
+        self
+    }
+
+    /// See [`Self::active_line_highlight`].
+    pub fn set_active_line_highlight(&mut self, highlight: bool, cx: &mut Context<Self>) {
+        if self.active_line_highlight != highlight {
+            self.active_line_highlight = highlight;
+            cx.notify();
+        }
     }
 
     /// Set enable/disable showing the active line only while focused.

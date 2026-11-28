@@ -3957,9 +3957,11 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         cursor_scroll_offset.y = px(final_scroll_y_f64 as f32);
         let active_row = {
             let state = self.state.read(cx);
+            // VENDOR EDIT — a host can turn the active line off outright.
             current_row.filter(|_| {
-                !state.mode.is_active_line_only_when_focused()
-                    || state.has_selection_focus(window, cx)
+                state.active_line_highlight
+                    && (!state.mode.is_active_line_only_when_focused()
+                        || state.has_selection_focus(window, cx))
             })
         };
         // Completion/code-action menus position at the active caret.
@@ -5792,6 +5794,42 @@ mod tests {
                 assert_eq!(active(window, cx), vec![2]);
             });
         }
+    }
+
+    /// VENDOR EDIT — `active_line_highlight(false)` marks no active line,
+    /// focused or not, and turning it back on restores the mark.
+    #[gpui::test]
+    fn active_line_highlight_off_marks_no_line(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let numbers = ActiveLineNumbers::default();
+        let mut editor = None;
+        let window = cx.open_window(size(px(240.), px(140.)), |window, cx| {
+            let state = cx.new(|cx| {
+                EditorState::new(window, cx)
+                    .active_line_highlight(false)
+                    .default_value("one\ntwo\nthree")
+            });
+            editor = Some(state.clone());
+            ActiveLineHarness(state, numbers.clone())
+        });
+        let editor = editor.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            let active = |window: &mut Window, cx: &mut App| {
+                window.draw(cx).clear(cx);
+                numbers.0.borrow_mut().clear();
+                window.draw(cx).clear(cx);
+                numbers.0.borrow().clone()
+            };
+            editor.update(cx, |state, cx| {
+                state.set_cursor_position(Position::new(1, 0), window, cx);
+                state.focus(window, cx);
+            });
+            assert_eq!(active(window, cx), Vec::<usize>::new());
+
+            editor.update(cx, |state, cx| state.set_active_line_highlight(true, cx));
+            assert_eq!(active(window, cx), vec![2]);
+        });
     }
 
     /// Paints an input moved by its parent, then counts the views a draw with
