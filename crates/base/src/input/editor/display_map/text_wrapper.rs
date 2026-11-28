@@ -854,7 +854,10 @@ impl TextWrapper {
             let mut offset = 0;
             let first = metrics.partition_point(|(r, _)| r.end <= line_start);
             for (range, width) in &metrics[first..] {
-                if range.start >= line_start + line_str.len() {
+                // VENDOR EDIT — an inlay is a zero-length element, and one at
+                // the line's end still takes its width there.
+                let line_end = line_start + line_str.len();
+                if range.start > line_end || (range.start == line_end && !range.is_empty()) {
                     break;
                 }
                 if range.start < line_start || range.end > line_start + line_str.len() {

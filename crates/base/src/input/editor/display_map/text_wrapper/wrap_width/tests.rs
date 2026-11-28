@@ -843,3 +843,32 @@ fn summed_and_shaped_paths_agree_on_tabs_after_text_that_ends_on_a_stop(cx: &mut
         }
     });
 }
+
+/// VENDOR EDIT — an inlay is a zero-length element that still takes its
+/// width: in mid-line it moves the break to its own start, and at the line's
+/// end it still counts.
+#[gpui::test]
+fn an_inlay_takes_room_in_the_line_it_wraps(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        let text = Rope::from("one two three four");
+        let mut wrapper = TextWrapper::new(font("Arial"), px(14.), Some(px(1000.)));
+        wrapper.update(&text, &(0..0), &text, cx);
+        assert_eq!(rows(&wrapper)[0].2.len(), 1, "fits without the inlay");
+
+        wrapper.set_inline_metrics(std::rc::Rc::from([(8..8, px(990.))]), cx);
+        let wrapped = rows(&wrapper)[0].2.clone();
+        assert!(wrapped.len() > 1, "the inlay's width wraps the line");
+        assert!(
+            wrapped.iter().any(|row| row.start == 8),
+            "the inlay starts its row: {wrapped:?}"
+        );
+        assert_cold(&wrapper, cx);
+
+        wrapper.set_inline_metrics(std::rc::Rc::from([(18..18, px(990.))]), cx);
+        assert!(
+            rows(&wrapper)[0].2.len() > 1,
+            "an inlay at the end counts too"
+        );
+        assert_cold(&wrapper, cx);
+    });
+}

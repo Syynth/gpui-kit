@@ -858,17 +858,78 @@ fn fit_content_height(
 /// Returns the display text, the runs covering it, and the inlays as
 /// `(buffer offset within the sub-line, inserted byte length)` for
 /// `LineLayout`'s coordinate translation.
+/// VENDOR EDIT — each inlay as a zero-length wrap element as wide as its
+/// shaped text, when the input wraps. Empty otherwise: an unwrapped line has
+/// no breaks to move.
+fn inlay_wrap_metrics<M: InputModeKind>(
+    state: &InputBaseState<M>,
+    style: &gpui::TextStyle,
+    window: &mut Window,
+) -> Vec<(Range<usize>, Pixels)> {
+    if !state.is_multi_line() || !state.soft_wrap {
+        return Vec::new();
+    }
+    let font_size = style.font_size.to_pixels(window.rem_size());
+    state
+        .extras
+        .inlays()
+        .iter()
+        .map(|inlay| {
+            let mut run = style.to_run(inlay.text.len());
+            run.font.weight = inlay.style.font_weight.unwrap_or_default();
+            run.font.style = inlay.style.font_style.unwrap_or_default();
+            let width = window
+                .text_system()
+                .shape_line(inlay.text.clone(), font_size, &[run], None)
+                .width;
+            (inlay.offset..inlay.offset, width)
+        })
+        .collect()
+}
+
+/// VENDOR EDIT — token metrics and inlay metrics as one list in buffer
+/// order. An inlay inside a token's range is drawn by neither, so it takes
+/// no room.
+fn merge_inlay_metrics(
+    tokens: &[(Range<usize>, Pixels)],
+    inlays: &[(Range<usize>, Pixels)],
+) -> Rc<[(Range<usize>, Pixels)]> {
+    if inlays.is_empty() {
+        return Rc::from(tokens);
+    }
+    let mut merged: Vec<(Range<usize>, Pixels)> = tokens.to_vec();
+    merged.extend(
+        inlays
+            .iter()
+            .filter(|(at, _)| {
+                !tokens
+                    .iter()
+                    .any(|(token, _)| token.start < at.start && at.start < token.end)
+            })
+            .cloned(),
+    );
+    merged.sort_by_key(|(range, _)| (range.start, range.end));
+    Rc::from(merged)
+}
+
 fn splice_inlays(
     inlays: &[crate::input::Inlay],
     line_start: usize,
     text: SharedString,
     runs: Vec<TextRun>,
     default_run: &TextRun,
+    last_row: bool,
 ) -> (SharedString, Vec<TextRun>, Vec<(usize, usize)>) {
     let line_len = text.len();
+    // An inlay at a wrap boundary belongs to the row it starts, as the
+    // wrapper placed it; only the line's last row takes one at its end.
     let hits: Vec<&crate::input::Inlay> = inlays
         .iter()
-        .filter(|i| i.offset >= line_start && i.offset <= line_start + line_len)
+        .filter(|i| {
+            i.offset >= line_start
+                && (i.offset < line_start + line_len
+                    || (last_row && i.offset == line_start + line_len))
+        })
         .collect();
     if hits.is_empty() {
         return (text, runs, Vec::new());
@@ -931,6 +992,49 @@ fn splice_inlays(
     out_runs.extend(pending);
 
     (out.into(), out_runs, table)
+}
+
+#[cfg(test)]
+mod inlay_splice_tests {
+    use super::*;
+
+    fn inlay(offset: usize) -> crate::input::Inlay {
+        crate::input::Inlay {
+            offset,
+            text: "chip".into(),
+            style: Default::default(),
+            swatch: None,
+            border: None,
+        }
+    }
+
+    fn run(len: usize) -> TextRun {
+        TextRun {
+            len,
+            font: gpui::font("Arial"),
+            color: gpui::Hsla::default(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        }
+    }
+
+    /// An inlay on a wrap boundary is drawn once, on the row it starts.
+    #[test]
+    fn an_inlay_at_a_row_boundary_is_drawn_on_the_next_row() {
+        let inlays = [inlay(4)];
+        let (first, _, first_hits) =
+            splice_inlays(&inlays, 0, "abc ".into(), vec![run(4)], &run(0), false);
+        assert_eq!(first.as_ref(), "abc ");
+        assert!(first_hits.is_empty());
+        let (second, _, second_hits) =
+            splice_inlays(&inlays, 4, "def".into(), vec![run(3)], &run(0), true);
+        assert_eq!(second.as_ref(), "chipdef");
+        assert_eq!(second_hits, vec![(0, 4)]);
+        // The line's last row takes one at its end.
+        let (end, _, _) = splice_inlays(&[inlay(7)], 4, "def".into(), vec![run(3)], &run(0), true);
+        assert_eq!(end.as_ref(), "defchip");
+    }
 }
 
 fn empty_bottom_height(
@@ -2649,6 +2753,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
     ) -> std::collections::HashMap<usize, (AnyElement, Size<Pixels>)> {
         let style = window.text_style();
         let state = self.state.read(cx);
+        // VENDOR EDIT — inlays take room in the line, so wrapping counts
+        // them: each is a zero-length element as wide as its text, merged
+        // into the token metrics the wrapper already reserves room for.
+        let inlays = inlay_wrap_metrics(state, &style, window);
         let key = (
             style.font(),
             style.font_size.to_pixels(window.rem_size()),
@@ -2657,6 +2765,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
             state.is_single_line() || !state.soft_wrap,
         );
         if !state.tokens_visible() {
+            self.state.update(cx, |state, cx| {
+                state.display_map.set_inline_metrics(Rc::from(inlays), cx)
+            });
+            let state = self.state.read(cx);
             if state.token_layout_cache.is_none() {
                 let mut exit = self.state.update(cx, |state, _| {
                     state.token_bounds.clear();
@@ -2670,9 +2782,6 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                 }
                 return Default::default();
             }
-            self.state.update(cx, |state, cx| {
-                state.display_map.set_inline_metrics(Rc::from([]), cx)
-            });
             let mut exit = self.state.update(cx, |state, _| {
                 state.token_bounds.clear();
                 state.reconcile_token_hover()
@@ -2812,7 +2921,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         .unwrap_or_default();
                 }
             }
-            let metrics = cache.metrics.clone();
+            let metrics = merge_inlay_metrics(&cache.metrics, &inlays);
             state.token_layout_cache = Some(cache);
             state.display_map.set_inline_metrics(metrics, cx);
             if state.mode.is_auto_grow() {
@@ -3200,6 +3309,7 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> TextElement<M, R> {
                         sub_line,
                         line_runs,
                         template,
+                        row + 1 == line_item.wrapped_lines.len(),
                     ),
                     None => (sub_line, line_runs, Vec::new()),
                 };
