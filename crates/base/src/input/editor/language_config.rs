@@ -96,7 +96,7 @@ impl Default for LanguageConfig {
             .iter()
             .map(|p| {
                 AutoClosingPair::new(p.open.clone(), p.close.clone())
-                    .not_in([SyntaxContext::String, SyntaxContext::Comment])
+                    .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT])
             })
             .collect();
         pairs.extend(
@@ -105,7 +105,7 @@ impl Default for LanguageConfig {
                 AutoClosingPair::new("'", "'"),
             ]
             .into_iter()
-            .map(|p| p.not_in([SyntaxContext::String, SyntaxContext::Comment])),
+            .map(|p| p.not_in([SyntaxContext::STRING, SyntaxContext::COMMENT])),
         );
         Self {
             brackets,

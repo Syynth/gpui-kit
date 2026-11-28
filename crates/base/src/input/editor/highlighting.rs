@@ -78,20 +78,49 @@ pub type SharedHighlightStyleResolver = Arc<dyn HighlightStyleResolver>;
 pub type FoldIconRenderer = Rc<dyn Fn(usize, bool) -> AnyElement>;
 pub type FoldPlaceholderRenderer = Rc<dyn Fn(usize) -> AnyElement>;
 
-/// Where in the syntax tree an offset sits, for editing decisions.
+/// Where in the syntax tree an offset sits, for editing decisions: a named
+/// scope.
+///
+/// Scopes are names rather than a fixed set, as Zed's override scopes are.
+/// [`CODE`](Self::CODE), [`STRING`](Self::STRING) and
+/// [`COMMENT`](Self::COMMENT) are the conventional three, and the only ones
+/// `gpui-component`'s tree-sitter provider answers. A language whose text is
+/// not all code can answer others (`prose` for narrative text, say) and name
+/// them in an [`AutoClosingPair`](crate::input::AutoClosingPair)'s `not_in`, so a
+/// pair closes in some kinds of text and not in others.
+///
+/// Only `CODE` gets structural editing on Enter (smart indentation and
+/// splitting `{|}`); every other scope is literal text there.
 ///
 /// Parser-independent: `gpui-component` answers from tree-sitter, apps may
-/// answer heuristically. `None` (no provider installed) means `Code`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SyntaxContext {
-    Code,
-    String,
-    Comment,
+/// answer heuristically. No provider installed means `CODE`.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SyntaxContext(SharedString);
+
+impl SyntaxContext {
+    /// Code: everything a provider does not place in another scope.
+    pub const CODE: Self = Self(SharedString::new_static("code"));
+    /// Inside a string literal.
+    pub const STRING: Self = Self(SharedString::new_static("string"));
+    /// Inside a comment.
+    pub const COMMENT: Self = Self(SharedString::new_static("comment"));
+
+    /// A scope by name. `named("code")` is [`CODE`](Self::CODE).
+    pub fn named(name: impl Into<SharedString>) -> Self {
+        Self(name.into())
+    }
+
+    /// The scope's name.
+    pub fn name(&self) -> &str {
+        &self.0
+    }
 }
 
 /// Answers syntax context for editing decisions (pairing, skip, indent).
 ///
-/// Created per editor by the application's [`super::LanguageProvider`].
+/// Created per editor by the application's [`super::LanguageProvider`], or
+/// installed on one editor with
+/// [`EditorState::set_syntax_context_provider`](super::EditorState::set_syntax_context_provider).
 /// Base never imports a parser; implementations live in UI crates or apps.
 pub trait SyntaxContextProvider {
     fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext;

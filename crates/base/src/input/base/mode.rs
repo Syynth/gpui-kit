@@ -128,7 +128,16 @@ impl LayoutMode {
     ) -> crate::input::SyntaxContext {
         match self {
             Self::CodeEditor { language, .. } => language.context_at(text, offset),
-            _ => crate::input::SyntaxContext::Code,
+            _ => crate::input::SyntaxContext::CODE,
+        }
+    }
+
+    pub(super) fn set_syntax_context_provider(
+        &mut self,
+        provider: Option<Rc<dyn crate::input::SyntaxContextProvider>>,
+    ) {
+        if let Self::CodeEditor { language, .. } = self {
+            language.set_syntax_context_provider(provider);
         }
     }
 

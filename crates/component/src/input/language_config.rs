@@ -64,7 +64,7 @@ fn default_language_config(language: &str) -> LanguageConfig {
                     AutoClosingPair::new("\"", "\""),
                 ]
                 .into_iter()
-                .map(|p| p.not_in([SyntaxContext::String, SyntaxContext::Comment])),
+                .map(|p| p.not_in([SyntaxContext::STRING, SyntaxContext::COMMENT])),
             ),
         "python" => LanguageConfig::default().indentation_rules(PYTHON_INDENT.clone()),
         _ => LanguageConfig::default(),

@@ -29,9 +29,9 @@ let rules = LanguageConfig::default()
     .brackets([BracketPair::new("{", "}"), BracketPair::new("(", ")")])
     .auto_closing_pairs([
         AutoClosingPair::new("{", "}")
-            .not_in([SyntaxContext::String, SyntaxContext::Comment]),
+            .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT]),
         AutoClosingPair::new("(", ")")
-            .not_in([SyntaxContext::String, SyntaxContext::Comment]),
+            .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT]),
     ]);
 
 set_language_config("rust", rules, cx);

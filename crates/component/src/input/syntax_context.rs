@@ -62,11 +62,11 @@ impl TreeSitterSyntaxContext {
     fn classify(kind: &str) -> Option<gpui_base::input::SyntaxContext> {
         let lower = kind.to_lowercase();
         if lower == "interpolation" || lower == "template_substitution" {
-            Some(gpui_base::input::SyntaxContext::Code)
+            Some(gpui_base::input::SyntaxContext::CODE)
         } else if lower.contains("comment") {
-            Some(gpui_base::input::SyntaxContext::Comment)
+            Some(gpui_base::input::SyntaxContext::COMMENT)
         } else if lower.contains("string") {
-            Some(gpui_base::input::SyntaxContext::String)
+            Some(gpui_base::input::SyntaxContext::STRING)
         } else {
             None
         }
@@ -110,7 +110,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
             *cached = Some((text.clone(), tree));
         }
         let Some((_, Some(tree))) = cached.as_ref() else {
-            return gpui_base::input::SyntaxContext::Code;
+            return gpui_base::input::SyntaxContext::CODE;
         };
         let mut node = tree.root_node().descendant_for_byte_range(offset, offset);
         // At the very end the range may match nothing; try the last byte.
@@ -125,7 +125,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                 if let Some(context) = Self::classify(n.kind()) {
                     // String delimiters delimit the scope: inserting at its start
                     // is outside, while inserting before its end is inside.
-                    if context == gpui_base::input::SyntaxContext::String
+                    if context == gpui_base::input::SyntaxContext::STRING
                         && offset == n.start_byte()
                         && matches!(
                             n.kind(),
@@ -136,7 +136,7 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                                 | "string_start"
                         )
                     {
-                        return gpui_base::input::SyntaxContext::Code;
+                        return gpui_base::input::SyntaxContext::CODE;
                     }
                     return context;
                 }
@@ -152,19 +152,19 @@ impl SyntaxContextProvider for TreeSitterSyntaxContext {
                 .descendant_for_byte_range(offset - 1, offset);
             while let Some(node) = previous {
                 if node.end_byte() == offset
-                    && Self::classify(node.kind()) == Some(gpui_base::input::SyntaxContext::Comment)
+                    && Self::classify(node.kind()) == Some(gpui_base::input::SyntaxContext::COMMENT)
                 {
                     if node.kind() == "line_comment"
                         || (node.kind() == "comment"
                             && Self::starts_line_comment(text, node.start_byte()))
                     {
-                        return gpui_base::input::SyntaxContext::Comment;
+                        return gpui_base::input::SyntaxContext::COMMENT;
                     }
                 }
                 previous = node.parent();
             }
         }
-        gpui_base::input::SyntaxContext::Code
+        gpui_base::input::SyntaxContext::CODE
     }
 }
 
@@ -181,13 +181,13 @@ mod tests {
     fn comment_end_tracks_insertion_context() {
         use gpui_base::input::{Rope, SyntaxContext};
         for (language, source, offset, expected) in [
-            ("python", "# note", 6, SyntaxContext::Comment),
-            ("python", "# note\n", 6, SyntaxContext::Comment),
-            ("python", "# note\n", 7, SyntaxContext::Code),
-            ("rust", "// note", 7, SyntaxContext::Comment),
-            ("rust", "/// note\n", 8, SyntaxContext::Comment),
-            ("rust", "/// note\n", 9, SyntaxContext::Code),
-            ("rust", "/* note */", 10, SyntaxContext::Code),
+            ("python", "# note", 6, SyntaxContext::COMMENT),
+            ("python", "# note\n", 6, SyntaxContext::COMMENT),
+            ("python", "# note\n", 7, SyntaxContext::CODE),
+            ("rust", "// note", 7, SyntaxContext::COMMENT),
+            ("rust", "/// note\n", 8, SyntaxContext::COMMENT),
+            ("rust", "/// note\n", 9, SyntaxContext::CODE),
+            ("rust", "/* note */", 10, SyntaxContext::CODE),
         ] {
             let provider = syntax_context_provider(language).unwrap();
             assert_eq!(
@@ -204,7 +204,7 @@ mod tests {
         use gpui_base::input::{Rope, SyntaxContext};
         let provider = syntax_context_provider("cmake").unwrap();
         let text = Rope::from_str("#[[ note ]]");
-        assert_eq!(provider.context_at(&text, text.len()), SyntaxContext::Code);
+        assert_eq!(provider.context_at(&text, text.len()), SyntaxContext::CODE);
     }
 
     #[test]
@@ -216,7 +216,7 @@ mod tests {
         let text = Rope::from_str(r#"{"key": "value"}"#);
         assert_eq!(
             provider.context_at(&text, 10),
-            SyntaxContext::String,
+            SyntaxContext::STRING,
             "inside string literal"
         );
     }
@@ -229,12 +229,12 @@ mod tests {
         let text = Rope::from_str(r#"{"key": "value"}"#);
         assert_eq!(
             provider.context_at(&text, 0),
-            SyntaxContext::Code,
+            SyntaxContext::CODE,
             "opening brace"
         );
         assert_eq!(
             provider.context_at(&text, 7),
-            SyntaxContext::Code,
+            SyntaxContext::CODE,
             "colon between pairs"
         );
     }
@@ -244,10 +244,10 @@ mod tests {
         use gpui_base::input::{Rope, SyntaxContext};
         let provider = json_provider();
         let old = Rope::from_str(r#"{"key": "value"}"#);
-        assert_eq!(provider.context_at(&old, 10), SyntaxContext::String);
+        assert_eq!(provider.context_at(&old, 10), SyntaxContext::STRING);
         let new = Rope::from_str(r#"{"key": 1234567}"#);
         let fresh = json_provider().context_at(&new, 10);
-        assert_eq!(fresh, SyntaxContext::Code);
+        assert_eq!(fresh, SyntaxContext::CODE);
         assert_eq!(provider.context_at(&new, 10), fresh);
     }
 

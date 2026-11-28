@@ -98,6 +98,9 @@ pub(crate) struct EditorLanguage {
     name: SharedString,
     languages: Languages,
     syntax: Rc<RefCell<Option<LanguageSyntax>>>,
+    /// This editor's own provider, when the application installed one. It
+    /// answers before the language service's and outlives language changes.
+    host: Option<Rc<dyn SyntaxContextProvider>>,
 }
 
 impl EditorLanguage {
@@ -106,7 +109,15 @@ impl EditorLanguage {
             name: SharedString::default(),
             languages: Languages::global(cx),
             syntax: Rc::default(),
+            host: None,
         }
+    }
+
+    pub(crate) fn set_syntax_context_provider(
+        &mut self,
+        provider: Option<Rc<dyn SyntaxContextProvider>>,
+    ) {
+        self.host = provider;
     }
 
     pub(crate) fn name(&self) -> SharedString {
@@ -134,6 +145,9 @@ impl EditorLanguage {
     }
 
     pub(crate) fn context_at(&self, text: &Rope, offset: usize) -> SyntaxContext {
+        if let Some(host) = &self.host {
+            return host.context_at(text, offset);
+        }
         let source = self.languages.0.borrow().provider.clone();
         let mut syntax = self.syntax.borrow_mut();
         if syntax
@@ -148,7 +162,7 @@ impl EditorLanguage {
         }
         let provider = syntax.as_ref().and_then(|syntax| syntax.provider.clone());
         drop(syntax);
-        provider.map_or(SyntaxContext::Code, |provider| {
+        provider.map_or(SyntaxContext::CODE, |provider| {
             provider.context_at(text, offset)
         })
     }

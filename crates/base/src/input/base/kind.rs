@@ -237,7 +237,7 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     /// Only a code editor can have a provider installed; the default answer
     /// is `Code`, which preserves character-heuristic behavior.
     fn editing_syntax_context(_state: &InputBaseState<Self>, _offset: usize) -> SyntaxContext {
-        SyntaxContext::Code
+        SyntaxContext::CODE
     }
 
     /// Slides decoration ranges along with an edit.

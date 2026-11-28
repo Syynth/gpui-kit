@@ -1221,6 +1221,23 @@ impl<M: InputModeKind> InputBaseState<M> {
         cx.notify();
     }
 
+    /// Answer this editor's syntax context with `provider` instead of the
+    /// language service's (`None` returns to the service's).
+    ///
+    /// For an application whose editors share a language name but not a
+    /// grammar, or whose answer depends on the document rather than the
+    /// language. The provider decides where pairs close (an
+    /// [`AutoClosingPair`](crate::input::AutoClosingPair)'s `not_in` names
+    /// its scopes), skip and delete, and whether Enter indents. It stays
+    /// installed across language changes. Code editors only; other modes
+    /// ignore it.
+    pub fn set_syntax_context_provider(
+        &mut self,
+        provider: Option<Rc<dyn crate::input::SyntaxContextProvider>>,
+    ) {
+        self.mode.set_syntax_context_provider(provider);
+    }
+
     /// Install a default adapter without replacing an application-provided one.
     pub fn ensure_highlighter_factory(&mut self, factory: InputHighlighterFactory) {
         self.mode.ensure_highlighter_factory(factory);
@@ -2211,7 +2228,7 @@ impl<M: InputModeKind> InputBaseState<M> {
         // Skipped inside strings and comments: the trigger is literal text.
         if let Some(rules) = self.mode.language_config() {
             if self.mode.is_smart_indent()
-                && M::editing_syntax_context(self, offset) == crate::input::SyntaxContext::Code
+                && M::editing_syntax_context(self, offset) == crate::input::SyntaxContext::CODE
             {
                 let line_before: String = self
                     .text
@@ -2403,7 +2420,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                         .contains_closer(cursor, index, close.len());
                 if !generated
                     && not_in.contains(&context)
-                    && !(context == crate::input::SyntaxContext::String && open == close)
+                    && !(context == crate::input::SyntaxContext::STRING && open == close)
                 {
                     continue;
                 }
@@ -2628,7 +2645,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                     if let Some(rules) = self.mode.language_config() {
                         if self.mode.is_smart_indent()
                             && M::editing_syntax_context(self, self.cursor())
-                                == crate::input::SyntaxContext::Code
+                                == crate::input::SyntaxContext::CODE
                         {
                             let off = self.cursor();
                             let is_pair = rules.brackets.iter().any(|p| {
@@ -12504,8 +12521,8 @@ mod tests {
                 crate::input::set_language_config(
                     state.language_name(),
                     LanguageConfig::default().auto_closing_pairs([
-                        AutoClosingPair::new("(", ")").not_in([SyntaxContext::String]),
-                        AutoClosingPair::new("[", "]").not_in([SyntaxContext::Comment]),
+                        AutoClosingPair::new("(", ")").not_in([SyntaxContext::STRING]),
+                        AutoClosingPair::new("[", "]").not_in([SyntaxContext::COMMENT]),
                     ]),
                     cx,
                 );
@@ -12523,9 +12540,9 @@ mod tests {
         impl crate::input::SyntaxContextProvider for BlockComment {
             fn context_at(&self, text: &ropey::Rope, _: usize) -> SyntaxContext {
                 if text.to_string().contains("/*") {
-                    SyntaxContext::Comment
+                    SyntaxContext::COMMENT
                 } else {
-                    SyntaxContext::Code
+                    SyntaxContext::CODE
                 }
             }
         }
@@ -12539,7 +12556,7 @@ mod tests {
                     state.language_name(),
                     LanguageConfig::default()
                         .auto_closing_pairs([AutoClosingPair::new("/*", "*/")
-                            .not_in([SyntaxContext::String, SyntaxContext::Comment])]),
+                            .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT])]),
                     cx,
                 );
                 state.replace_text_in_range(None, "/", window, cx);
@@ -12560,6 +12577,91 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "/**/|");
+    }
+
+    #[gpui::test]
+    fn test_named_scope_from_an_editors_own_provider(cx: &mut TestAppContext) {
+        use crate::input::{AutoClosingPair, SyntaxContext};
+        // A language whose text is mostly prose: a line is code only after `~`.
+        struct Prose;
+        impl crate::input::SyntaxContextProvider for Prose {
+            fn context_at(&self, text: &ropey::Rope, offset: usize) -> SyntaxContext {
+                let before = text.slice(..offset).to_string();
+                let line_start = before.rfind('\n').map_or(0, |i| i + 1);
+                if before[line_start..].starts_with('~') {
+                    SyntaxContext::CODE
+                } else {
+                    SyntaxContext::named("prose")
+                }
+            }
+        }
+        // The language service answers for every editor; this editor's own
+        // provider must answer before it.
+        struct Everywhere;
+        impl crate::input::SyntaxContextProvider for Everywhere {
+            fn context_at(&self, _: &ropey::Rope, _: usize) -> SyntaxContext {
+                SyntaxContext::CODE
+            }
+        }
+        let prose = SyntaxContext::named("prose");
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                set_test_syntax_provider(std::rc::Rc::new(Everywhere), cx);
+                state.set_syntax_context_provider(Some(std::rc::Rc::new(Prose)));
+                crate::input::set_language_config(
+                    state.language_name(),
+                    LanguageConfig::default().auto_closing_pairs([
+                        AutoClosingPair::new("(", ")").not_in([
+                            SyntaxContext::STRING,
+                            SyntaxContext::COMMENT,
+                            prose.clone(),
+                        ]),
+                        AutoClosingPair::new("{", "}")
+                            .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT]),
+                    ]),
+                    cx,
+                );
+                state.replace_text_in_range(None, "(", window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "(|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "{", window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "({|}");
+
+        setup_cursors(&mut cx, &view.input, "~ f|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.replace_text_in_range(None, "(", window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "~ f(|)");
+
+        // Removed, the language service answers again.
+        setup_cursors(&mut cx, &view.input, "|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.set_syntax_context_provider(None);
+                state.replace_text_in_range(None, "(", window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "(|)");
+    }
+
+    #[test]
+    fn test_named_scopes_match_by_name() {
+        use crate::input::SyntaxContext;
+        assert_eq!(SyntaxContext::named("code"), SyntaxContext::CODE);
+        assert_eq!(SyntaxContext::named("string"), SyntaxContext::STRING);
+        assert_eq!(SyntaxContext::named("comment"), SyntaxContext::COMMENT);
+        assert_ne!(SyntaxContext::named("prose"), SyntaxContext::CODE);
+        assert_eq!(SyntaxContext::named("prose").name(), "prose");
     }
 
     #[gpui::test]
@@ -12597,7 +12699,7 @@ mod tests {
                     state.language_name(),
                     LanguageConfig::default()
                         .auto_closing_pairs([
-                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::Comment])
+                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::COMMENT])
                         ]),
                     cx,
                 );
@@ -12626,7 +12728,7 @@ mod tests {
                     state.language_name(),
                     LanguageConfig::default()
                         .auto_closing_pairs([
-                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::Comment])
+                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::COMMENT])
                         ]),
                     cx,
                 );
@@ -12649,9 +12751,9 @@ mod tests {
                     .find("*/")
                     .is_some_and(|end| offset < end + 2)
                 {
-                    SyntaxContext::Comment
+                    SyntaxContext::COMMENT
                 } else {
-                    SyntaxContext::Code
+                    SyntaxContext::CODE
                 }
             }
         }
@@ -12664,8 +12766,8 @@ mod tests {
                 crate::input::set_language_config(
                     state.language_name(),
                     LanguageConfig::default().auto_closing_pairs([
-                        AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::Comment]),
-                        AutoClosingPair::new("(", ")").not_in([SyntaxContext::Comment]),
+                        AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::COMMENT]),
+                        AutoClosingPair::new("(", ")").not_in([SyntaxContext::COMMENT]),
                     ]),
                     cx,
                 );
@@ -12702,7 +12804,7 @@ mod tests {
                     state.language_name(),
                     LanguageConfig::default()
                         .auto_closing_pairs([
-                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::Comment])
+                            AutoClosingPair::new("/*", "*/").not_in([SyntaxContext::COMMENT])
                         ]),
                     cx,
                 );
@@ -12913,14 +13015,14 @@ mod tests {
     struct CommentAllProvider;
     impl crate::input::SyntaxContextProvider for CommentAllProvider {
         fn context_at(&self, _text: &ropey::Rope, _offset: usize) -> crate::input::SyntaxContext {
-            crate::input::SyntaxContext::Comment
+            crate::input::SyntaxContext::COMMENT
         }
     }
 
     struct StringAllProvider;
     impl crate::input::SyntaxContextProvider for StringAllProvider {
         fn context_at(&self, _text: &ropey::Rope, _offset: usize) -> crate::input::SyntaxContext {
-            crate::input::SyntaxContext::String
+            crate::input::SyntaxContext::STRING
         }
     }
 

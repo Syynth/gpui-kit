@@ -684,7 +684,7 @@ mod tests {
             crate::input::set_language_config(
                 "rust",
                 LanguageConfig::default().auto_closing_pairs([AutoClosingPair::new("/*", "*/")
-                    .not_in([SyntaxContext::String, SyntaxContext::Comment])]),
+                    .not_in([SyntaxContext::STRING, SyntaxContext::COMMENT])]),
                 cx,
             )
         });
