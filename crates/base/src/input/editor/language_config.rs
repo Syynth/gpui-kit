@@ -83,6 +83,9 @@ pub struct LanguageConfig {
     /// Automatic insertion is allowed before these characters, whitespace, or EOF.
     pub auto_close_before: SharedString,
     pub indentation_rules: Option<IndentationRules>,
+    /// The token that starts a line comment (`//`, `#`), for toggling
+    /// comments. `None` leaves the toggle with nothing to do.
+    pub line_comment: Option<SharedString>,
 }
 
 impl Default for LanguageConfig {
@@ -112,6 +115,7 @@ impl Default for LanguageConfig {
             auto_closing_pairs: Some(pairs),
             auto_close_before: ";:.,=}])>".into(),
             indentation_rules: None,
+            line_comment: None,
         }
     }
 }
@@ -131,6 +135,10 @@ impl LanguageConfig {
     }
     pub fn indentation_rules(mut self, rules: IndentationRules) -> Self {
         self.indentation_rules = Some(rules);
+        self
+    }
+    pub fn line_comment(mut self, token: impl Into<SharedString>) -> Self {
+        self.line_comment = Some(token.into());
         self
     }
 

@@ -41,8 +41,9 @@ pub use gpui_base::input::{
     RangeDecorationStyle, Redo, Replace, Rope, RopeExt, RopeLines, Search, SelectAll, SelectToEnd,
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
-    TabSize, TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions, Undo,
-    WrappingIndent, highlight_characters, highlight_contains, highlight_prefix,
+    TabSize, TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions,
+    ToggleComment, Undo, WrappingIndent, highlight_characters, highlight_contains,
+    highlight_prefix,
 };
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
 pub use gpui_base::input::{GUTTER_MARK_GROUP, GutterMarks, LineBackgrounds, LineNumberColors};

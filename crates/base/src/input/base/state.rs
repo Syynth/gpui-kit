@@ -104,6 +104,9 @@ actions!(
         Outdent,
         IndentInline,
         OutdentInline,
+        /// Comment or uncomment every line a selection touches, with the
+        /// language's line comment token.
+        ToggleComment,
         MoveUp,
         MoveDown,
         MoveLeft,
@@ -239,6 +242,10 @@ pub(crate) fn init(cx: &mut App) {
         KeyBinding::new("cmd-[", Outdent, Some(CONTEXT)),
         #[cfg(not(target_os = "macos"))]
         KeyBinding::new("ctrl-[", Outdent, Some(CONTEXT)),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-/", ToggleComment, Some(CONTEXT)),
+        #[cfg(not(target_os = "macos"))]
+        KeyBinding::new("ctrl-/", ToggleComment, Some(CONTEXT)),
         KeyBinding::new("shift-left", SelectLeft, Some(CONTEXT)),
         KeyBinding::new("shift-right", SelectRight, Some(CONTEXT)),
         KeyBinding::new("shift-up", SelectUp, Some(CONTEXT)),
@@ -5783,6 +5790,7 @@ impl<M: InputModeKind> InputBaseState<M> {
                             .on_action(window.listener_for(&entity, InputBaseState::outdent_inline))
                             .on_action(window.listener_for(&entity, InputBaseState::indent_block))
                             .on_action(window.listener_for(&entity, InputBaseState::outdent_block))
+                            .on_action(window.listener_for(&entity, InputBaseState::toggle_comment))
                     })
             })
             .on_action(window.listener_for(&entity, InputBaseState::left))
@@ -12652,6 +12660,78 @@ mod tests {
             });
         });
         assert_cursors(&mut cx, &view.input, "(|)");
+    }
+
+    #[gpui::test]
+    fn test_toggle_comment_over_a_selection_is_one_undo(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "|");
+        let text = "a\n  b\n\nc\nd";
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(
+                    state.language_name(),
+                    LanguageConfig::default().line_comment("//"),
+                    cx,
+                );
+                state.set_value(text, window, cx);
+                // From `a` to the start of `d`: `d` is not taken.
+                state.set_selected_range(0..9, cx);
+                state.toggle_comment(&ToggleComment, window, cx);
+            });
+        });
+        view.input.read_with(&cx, |state, _| {
+            assert_eq!(state.text.to_string(), "// a\n//   b\n\n// c\nd");
+            // The selection still covers the same lines, markers included.
+            assert_eq!(state.selected_range(), 0..18);
+        });
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.toggle_comment(&ToggleComment, window, cx);
+            });
+        });
+        view.input.read_with(&cx, |state, _| {
+            assert_eq!(state.text.to_string(), text);
+        });
+        cx.update(|window, cx| {
+            view.input
+                .update(cx, |state, cx| state.undo(&Undo, window, cx));
+        });
+        view.input.read_with(&cx, |state, _| {
+            assert_eq!(
+                state.text.to_string(),
+                "// a\n//   b\n\n// c\nd",
+                "one undo step"
+            );
+        });
+
+        // A caret toggles its own line and stays on its text.
+        setup_cursors(&mut cx, &view.input, "x\ny|z");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                state.toggle_comment(&ToggleComment, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "x\n// y|z");
+    }
+
+    #[gpui::test]
+    fn test_toggle_comment_without_a_token_does_nothing(cx: &mut TestAppContext) {
+        let view = InputView::<EditorMode>::new(cx);
+        let mut cx = VisualTestContext::from_window(view.window_handle.into(), cx);
+        setup_cursors(&mut cx, &view.input, "a|");
+        cx.update(|window, cx| {
+            view.input.update(cx, |state, cx| {
+                crate::input::set_language_config(
+                    state.language_name(),
+                    LanguageConfig::default(),
+                    cx,
+                );
+                state.toggle_comment(&ToggleComment, window, cx);
+            });
+        });
+        assert_cursors(&mut cx, &view.input, "a|");
     }
 
     #[test]
