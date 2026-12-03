@@ -42,7 +42,7 @@ pub use gpui_base::input::{
     SelectToEndOfLine, SelectToNextWordEnd, SelectToPreviousWordStart, SelectToStart,
     SelectToStartOfLine, Selection, ShowCharacterPalette, ShowCompletions, ShowDocumentHandler,
     TabSize, TextDecoration, TextDecorationCollection, TextareaState, ToggleCodeActions,
-    ToggleComment, Undo, WrappingIndent, highlight_characters, highlight_contains,
+    ToggleComment, Undo, WrapSettings, WrappingIndent, highlight_characters, highlight_contains,
     highlight_prefix,
 };
 pub use gpui_base::input::{EditorMode, InputMode, InputModeKind, TextareaMode};
