@@ -156,6 +156,8 @@ struct ScrollbarStateInner {
     drag_pos: Point<Pixels>,
     last_scroll_offset: Point<Pixels>,
     last_scroll_time: Option<Instant>,
+    /// The scroll area's size as of the last frame: a change counts as scroll activity.
+    last_viewport_size: Option<Size<Pixels>>,
     // Last update offset
     last_update: Instant,
     drag_update_scheduled: bool,
@@ -176,6 +178,7 @@ impl Default for ScrollbarState {
             drag_pos: point(px(0.), px(0.)),
             last_scroll_offset: point(px(0.), px(0.)),
             last_scroll_time: None,
+            last_viewport_size: None,
             last_update: now,
             drag_update_scheduled: false,
             drag_update_generation: 0,
@@ -1377,6 +1380,17 @@ impl Element for Scrollbar {
         if current_offset != inner.last_scroll_offset {
             inner = inner.with_last_scroll(current_offset, Some(now));
         }
+        // A resize counts as scrolling, as macOS's own overlay scrollbars flash on one: the bar
+        // shows for the whole drag and fades after it. Hover alone would show and hide it as a
+        // pointer dragging the window's edge slips on and off the bar there.
+        let viewport_size = bounds.size;
+        if inner
+            .last_viewport_size
+            .is_some_and(|last| last != viewport_size)
+        {
+            inner = inner.with_last_scroll(current_offset, Some(now));
+        }
+        inner.last_viewport_size = Some(viewport_size);
 
         let is_hovered = inner.hovered_axis.is_some() || inner.hovered_on_thumb.is_some();
         let is_dragging = inner.dragged_axis.is_some();
@@ -2324,6 +2338,7 @@ mod tests {
     #[derive(Clone)]
     struct TestHandle {
         offset: Rc<Cell<Point<Pixels>>>,
+        viewport: Rc<Cell<Size<Pixels>>>,
         content_size: Size<Pixels>,
         drag_starts: Rc<Cell<usize>>,
         drag_ends: Rc<Cell<usize>>,
@@ -2333,6 +2348,7 @@ mod tests {
         fn new(content_size: Size<Pixels>) -> Self {
             Self {
                 offset: Rc::new(Cell::new(Point::default())),
+                viewport: Rc::new(Cell::new(size(px(100.), px(100.)))),
                 content_size,
                 drag_starts: Rc::new(Cell::new(0)),
                 drag_ends: Rc::new(Cell::new(0)),
@@ -2342,7 +2358,7 @@ mod tests {
 
     impl ScrollbarHandle for TestHandle {
         fn viewport_bounds(&self) -> Bounds<Pixels> {
-            Bounds::new(Point::default(), size(px(100.), px(100.)))
+            Bounds::new(Point::default(), self.viewport.get())
         }
 
         fn offset(&self) -> Point<Pixels> {
@@ -2887,6 +2903,28 @@ mod tests {
         // Uncovered, but the bar never showed, so it takes no press.
         cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
         assert_eq!(handle.offset(), Point::default());
+    }
+
+    #[gpui::test]
+    fn a_resize_reveals_a_hover_scrollbar_as_a_scroll_does(cx: &mut TestAppContext) {
+        let (cx, handle) = harness(
+            cx,
+            ScrollbarAxis::Vertical,
+            ScrollbarMode::Hover,
+            size(px(100.), px(500.)),
+        );
+        // The same frame again is no resize: the bar stays hidden and takes no press.
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert_eq!(handle.offset(), Point::default());
+
+        handle.viewport.set(size(px(100.), px(90.)));
+        cx.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+        cx.simulate_click(point(px(95.), px(80.)), Modifiers::default());
+        assert!(handle.offset().y < px(0.), "the resize showed the bar");
     }
 
     #[gpui::test]
