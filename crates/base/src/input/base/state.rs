@@ -4476,7 +4476,13 @@ impl<M: InputModeKind> InputBaseState<M> {
 
     fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_mouse_gesture(cx);
-        self.revealed_viewport = None;
+        // VENDOR EDIT — a blur because the window went inactive (the user
+        // switched apps) keeps the reveal cache: coming back to the window
+        // is not the input gaining focus, and must not scroll the
+        // containers around it back to the caret.
+        if window.is_window_active() {
+            self.revealed_viewport = None;
+        }
         if M::is_context_menu_open(self, cx) {
             return;
         }

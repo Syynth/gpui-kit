@@ -5656,6 +5656,16 @@ mod tests {
         draw(&mut cx);
         assert!(at_top());
 
+        // Leaving the window and coming back is not gaining focus: the
+        // scroll the author left stays where it is.
+        cx.deactivate_window();
+        draw(&mut cx);
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        draw(&mut cx);
+        draw(&mut cx);
+        assert!(at_top(), "a return to the window scrolled to the input");
+
         // A temporarily unmounted input does not prepaint while unfocused.
         // Its blur event must still reset the reveal cache before remounting.
         cx.update(|window, cx| {
