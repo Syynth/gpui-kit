@@ -635,6 +635,14 @@ impl TextWrapper {
         (&self.font, self.font_size)
     }
 
+    pub(crate) fn wrapping_indent(&self) -> WrappingIndent {
+        self.wrapping_indent
+    }
+
+    pub(crate) fn tab_size(&self) -> usize {
+        self.tab_size
+    }
+
     /// Wrap the next whole-text update at `wrap_width`, leaving the current rows as they are.
     /// Ignored when the text is not wrapped.
     pub(crate) fn prepare_wrap_width(&mut self, wrap_width: Pixels) {

@@ -5363,6 +5363,94 @@ mod tests {
         (editor.unwrap(), window)
     }
 
+    /// Prose, an indented continuation, tabs, CJK, a word wider than the editor and empty lines:
+    /// each takes a different path through the wrapper.
+    fn wrap_corpus() -> String {
+        [
+            "word ".repeat(30).as_str(),
+            "",
+            &format!("    {}", "indented continuation ".repeat(8)),
+            "\tone\ttab\tafter\tanother\tand\tanother\tone\tmore\ttab\there",
+            &"漢字かな交じり文".repeat(12),
+            &"x".repeat(180),
+            "short",
+            "",
+            &"mixed ascii and 漢字 together ".repeat(6),
+        ]
+        .join("\n")
+    }
+
+    /// Every buffer line's rows, and the total, as a map has them.
+    fn rows_of(map: &crate::input::DisplayMap) -> (Vec<usize>, usize) {
+        let lines = (0..map.buffer_line_count())
+            .map(|line| map.visible_wrap_row_count_for_buffer_line(line))
+            .collect();
+        (lines, map.display_row_count())
+    }
+
+    #[gpui::test]
+    fn a_measuring_map_wraps_as_the_editor_draws(cx: &mut TestAppContext) {
+        let text = wrap_corpus();
+        let (editor, window) = decoration_editor(cx, &text, true);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        for width in [240., 410., 173.] {
+            cx.simulate_resize(size(px(width), px(140.)));
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                window.draw(cx).clear(cx);
+                let (settings, drawn, rope) = editor.read_with(cx, |state, _| {
+                    (
+                        state.display_map.wrap_settings(),
+                        rows_of(&state.display_map),
+                        state.text.clone(),
+                    )
+                });
+                assert!(
+                    settings.wrap_width.is_some(),
+                    "at {width}: the editor wraps"
+                );
+                assert!(
+                    drawn.1 > drawn.0.len(),
+                    "at {width}: something wrapped, or the comparison proves nothing"
+                );
+                let measured = crate::input::DisplayMap::measuring(&rope, &settings, cx);
+                assert_eq!(rows_of(&measured), drawn, "at {width}");
+            });
+        }
+    }
+
+    #[gpui::test]
+    fn a_measuring_map_rewraps_on_new_settings_as_if_built_fresh(cx: &mut TestAppContext) {
+        let text = wrap_corpus();
+        let (editor, window) = decoration_editor(cx, &text, true);
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+            let (settings, rope) = editor.read_with(cx, |state, _| {
+                (state.display_map.wrap_settings(), state.text.clone())
+            });
+            let mut map = crate::input::DisplayMap::measuring(&rope, &settings, cx);
+            for width in [px(300.), px(120.), px(121.), px(500.)] {
+                let next = crate::input::WrapSettings {
+                    wrap_width: Some(width),
+                    ..settings.clone()
+                };
+                map.set_wrap_settings(&next, cx);
+                let fresh = crate::input::DisplayMap::measuring(&rope, &next, cx);
+                assert_eq!(rows_of(&map), rows_of(&fresh), "at {width:?}");
+                assert_eq!(map.wrap_settings(), next);
+            }
+            let unwrapped = crate::input::WrapSettings {
+                wrap_width: None,
+                ..settings.clone()
+            };
+            map.set_wrap_settings(&unwrapped, cx);
+            assert_eq!(map.display_row_count(), map.buffer_line_count());
+        });
+    }
+
     #[gpui::test]
     fn the_text_is_clipped_to_its_side_of_the_gutter(cx: &mut TestAppContext) {
         let text = format!("{}\n", "word ".repeat(40)).repeat(3);

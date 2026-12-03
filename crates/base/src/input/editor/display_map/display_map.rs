@@ -31,12 +31,71 @@ pub struct DisplayMap {
     fold_map: FoldMap,
 }
 
+/// Everything besides the text itself that decides where a line soft-wraps.
+///
+/// Read it off an editor's map once the editor has laid out
+/// ([`DisplayMap::wrap_settings`]) and a map built with
+/// [`DisplayMap::measuring`] wraps any text exactly as that editor would draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrapSettings {
+    pub font: Font,
+    pub font_size: Pixels,
+    /// The width text wraps at, or `None` when it does not wrap.
+    pub wrap_width: Option<Pixels>,
+    pub wrapping_indent: WrappingIndent,
+    /// Spaces per tab stop.
+    pub tab_size: usize,
+}
+
 impl DisplayMap {
     pub fn new(font: Font, font_size: Pixels, wrap_width: Option<Pixels>) -> Self {
         Self {
             wrap_map: WrapMap::new(font, font_size, wrap_width),
             fold_map: FoldMap::new(),
         }
+    }
+
+    /// A map over `text` that wraps as an editor laid out with `settings` does, with no editor
+    /// and no window: for knowing how tall text is, and where its lines sit, before anything
+    /// draws it. It runs the editor's own wrapping, so the two agree row for row.
+    ///
+    /// Inline elements (inlays) are not known to it, so a line an editor widens with one may
+    /// wrap sooner there. Folds can be set on it as on an editor's map.
+    pub fn measuring(text: &Rope, settings: &WrapSettings, cx: &mut App) -> Self {
+        let mut map = Self::new(
+            settings.font.clone(),
+            settings.font_size,
+            settings.wrap_width,
+        );
+        // Before the text: each of these re-wraps whatever text the map holds.
+        map.wrap_map
+            .set_wrapping_indent(settings.wrapping_indent, cx);
+        map.wrap_map.set_tab_size(settings.tab_size, cx);
+        map.set_text(text, cx);
+        map
+    }
+
+    /// The settings this map wraps with. On an editor's map after its layout, exactly what the
+    /// editor draws with.
+    pub fn wrap_settings(&self) -> WrapSettings {
+        let wrapper = self.wrap_map.wrapper();
+        let (font, font_size) = wrapper.font();
+        WrapSettings {
+            font: font.clone(),
+            font_size,
+            wrap_width: wrapper.wrap_width(),
+            wrapping_indent: wrapper.wrapping_indent(),
+            tab_size: wrapper.tab_size(),
+        }
+    }
+
+    /// Wrap with `settings` from now on. A width change re-wraps only the lines whose breaks it
+    /// moves, as an editor's resize does.
+    pub fn set_wrap_settings(&mut self, settings: &WrapSettings, cx: &mut App) {
+        self.set_font(settings.font.clone(), settings.font_size, cx);
+        self.set_tab_size(settings.tab_size, cx);
+        self.on_layout_changed(settings.wrap_width, cx);
+        self.set_wrapping_indent(settings.wrapping_indent, cx);
     }
 
     // ==================== Core Coordinate Mapping ====================
