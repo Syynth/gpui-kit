@@ -13,9 +13,13 @@ use gpui::{App, Font, Global, Pixels, px};
 #[cfg(test)]
 mod tests;
 
-/// Characters covered by the table. A row measures little more than twice its own width, so
+/// Characters the table is built over. A row measures little more than twice its own width, so
 /// this covers rows of up to about 2000 columns; longer prefixes are shaped instead.
 pub(super) const TABLE_CHARS: usize = 4096;
+
+/// The shortest table worth keeping. A font whose shaped widths drift from the table before this
+/// many characters is measured by shaping instead.
+const MIN_TABLE_CHARS: usize = 256;
 
 /// Sequences that ligatures or contextual alternates commonly reshape in programming fonts.
 const LIGATURE_SAMPLES: &[&str] = &[
@@ -55,14 +59,31 @@ impl MonospaceWidths {
             return None;
         }
 
-        // A line measured on its own must be as wide as the same count inside the long run.
+        // A line measured on its own must be as wide as the same count inside the long run. Over
+        // a long enough run a shaper can drift from the glyph positions by a rounding (CoreText's
+        // Menlo at 14px is 2px out at 4096 mixed characters, exact at 1023), so the table is kept
+        // up to the longest length that matches, and longer prefixes are shaped.
         let lengths = (1..=16).chain([31, 64, 100, 255, 256, 1000, 1023, TABLE_CHARS]);
-        let counted = lengths.flat_map(|len| {
-            [
+        let mut matched = 0;
+        for len in lengths {
+            let samples = [
                 "0".repeat(len),
                 printable.chars().cycle().take(len).collect::<String>(),
-            ]
-        });
+            ];
+            if !samples
+                .iter()
+                .all(|sample| this.width(sample.len()) == Some(measure(sample)))
+            {
+                break;
+            }
+            matched = len;
+        }
+        if matched < MIN_TABLE_CHARS {
+            return None;
+        }
+        let mut this = this;
+        this.widths.truncate(matched + 1);
+
         let singles = printable.chars().map(String::from);
         // Every printable character next to every other one, so a kerned pair changes a sum.
         let pairs = printable.chars().map(|first| {
@@ -72,8 +93,7 @@ impl MonospaceWidths {
                 .collect::<String>()
         });
         let ligatures = LIGATURE_SAMPLES.iter().map(|sample| sample.to_string());
-        counted
-            .chain(singles)
+        singles
             .chain(pairs)
             .chain(ligatures)
             .all(|sample| this.width(sample.len()) == Some(measure(&sample)))
@@ -98,6 +118,11 @@ impl MonospaceWidths {
             .entry(key)
             .or_insert_with(|| Self::detect(glyph_starts, measure).map(Rc::new))
             .clone()
+    }
+
+    /// How many characters the table covers.
+    pub(super) fn chars(&self) -> usize {
+        self.widths.len() - 1
     }
 
     /// The width of `chars` printable ASCII characters, or `None` past the table, where the

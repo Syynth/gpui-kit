@@ -15,7 +15,7 @@ use std::{
 
 use gpui::{Pixels, px};
 
-use super::monospace::{MonospaceWidths, TABLE_CHARS, is_printable_ascii};
+use super::monospace::{MonospaceWidths, is_printable_ascii};
 use crate::input::tab_stops::next_tab_stop;
 
 #[cfg(test)]
@@ -104,8 +104,9 @@ impl CharWidths {
             return None;
         }
         if self.ascii.is_none() {
-            let table = monospace.width(TABLE_CHARS)?;
-            self.ascii = Some(f64::from(f32::from(table)) / TABLE_CHARS as f64);
+            let chars = monospace.chars();
+            let table = monospace.width(chars)?;
+            self.ascii = Some(f64::from(f32::from(table)) / chars as f64);
         }
         let ascii_and_tabs = self.fill_prefix(line, shaped, glyph_starts)?;
         let passed = if ascii_and_tabs {

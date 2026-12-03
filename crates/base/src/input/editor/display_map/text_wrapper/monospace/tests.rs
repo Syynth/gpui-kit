@@ -42,6 +42,23 @@ fn widths_past_the_table_are_left_to_the_shaper() {
 }
 
 #[test]
+fn a_shaper_that_drifts_on_long_runs_keeps_the_table_where_it_matches() {
+    // Exact to 1023 characters, a rounding out past 2000: the table stops at the longest length
+    // checked exact, and longer prefixes go to the shaper.
+    let drifts = |text: &str| monospace(text) + if text.len() > 2000 { px(2.) } else { px(0.) };
+    let detected = MonospaceWidths::detect(monospace_starts, drifts).unwrap();
+    assert_eq!(detected.chars(), 1023);
+    assert_eq!(detected.width(1023), Some(monospace(&"x".repeat(1023))));
+    assert_eq!(detected.width(1024), None);
+}
+
+#[test]
+fn a_shaper_that_drifts_on_short_runs_is_not_tabled() {
+    let drifts = |text: &str| monospace(text) + if text.len() > 200 { px(2.) } else { px(0.) };
+    assert_eq!(MonospaceWidths::detect(monospace_starts, drifts), None);
+}
+
+#[test]
 fn proportional_fonts_are_rejected() {
     let advance = |c| if c == 'i' || c == 'l' { 3. } else { ADVANCE };
     let starts = starts_with(advance);
