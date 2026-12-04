@@ -542,6 +542,15 @@ fn decoration_rows(text: &Rope, display_map: &DisplayMap, range: &Range<usize>) 
     }
 }
 
+/// The part of an input at `bounds` that the content mask `mask` lets show,
+/// as its top from the input's own top and its height: all of it when the
+/// mask holds the whole input, and none when the input is outside it.
+fn shown_span(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> (Pixels, Pixels) {
+    let top = (mask.top() - bounds.top()).clamp(px(0.), bounds.size.height);
+    let bottom = (mask.bottom() - bounds.top()).clamp(top, bounds.size.height);
+    (top, bottom - top)
+}
+
 /// The buffer bytes behind the visible rows, folded text included, so a query
 /// finds every decoration that can paint in them. The end is the start of the
 /// first line below the viewport, so it also takes a fold whose row is the last
@@ -3863,6 +3872,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
             self.resolve_vertical_scroll_f64(bounds.size, line_height, window, cx);
         let state = self.state.read(cx);
 
+        // VENDOR EDIT — only the rows something shows are laid out. An
+        // input taller than the area around it (one sized to its whole text,
+        // in a scrolling list) shows only the part inside the content mask.
+        let (shown_top, shown_height) = shown_span(bounds, window.content_mask().bounds);
         let (
             visible_range,
             visible_buffer_lines,
@@ -3872,9 +3885,10 @@ impl<M: InputModeKind, R: EditorLineNumberRenderer> Element for TextElement<M, R
         ) = self.calculate_visible_range(
             &state,
             line_height,
-            bounds.size.height,
-            resolved_scroll_y_f64,
+            shown_height,
+            resolved_scroll_y_f64 - f64::from(f32::from(shown_top)),
         );
+        let visible_top = visible_top + shown_top;
         let visible_start_offset = state.text.line_start_offset(visible_range.start);
         let visible_end_offset = state
             .text
@@ -7168,6 +7182,101 @@ mod tests {
             assert_eq!(marks[0].bounds.size.height, line_height);
             assert_eq!(marks[2].bounds.top(), bounds.origin.y + line_height);
             assert_eq!(marks[2].bounds.size.height, line_height);
+        });
+    }
+
+    /// An editor sized to its whole text, in a short scroll area around it.
+    struct TallInScroll(Entity<EditorState>, gpui::ScrollHandle);
+
+    impl Render for TallInScroll {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            use gpui::StatefulInteractiveElement as _;
+            div()
+                .id("area")
+                .w(px(240.))
+                .h(px(140.))
+                .overflow_y_scroll()
+                .track_scroll(&self.1)
+                .child(div().h(px(10_000.)).child(Editor::new(&self.0)))
+        }
+    }
+
+    #[test]
+    fn the_shown_span_is_the_part_inside_the_mask() {
+        let bounds =
+            |top: f32, height: f32| Bounds::new(point(px(0.), px(top)), size(px(100.), px(height)));
+        // Whole, cut at both ends, cut at the top, and outside.
+        assert_eq!(
+            shown_span(bounds(10., 50.), bounds(0., 100.)),
+            (px(0.), px(50.))
+        );
+        assert_eq!(
+            shown_span(bounds(-200., 1000.), bounds(0., 100.)),
+            (px(200.), px(100.))
+        );
+        assert_eq!(
+            shown_span(bounds(-20., 50.), bounds(0., 100.)),
+            (px(20.), px(30.))
+        );
+        assert_eq!(
+            shown_span(bounds(300., 50.), bounds(0., 100.)),
+            (px(0.), px(0.))
+        );
+        assert_eq!(
+            shown_span(bounds(-300., 50.), bounds(0., 100.)),
+            (px(50.), px(0.))
+        );
+    }
+
+    /// An editor taller than the area that shows it lays out only the rows
+    /// in view (`shown_span`), where they would be if it laid out all of
+    /// them.
+    #[gpui::test]
+    fn an_editor_taller_than_its_area_lays_out_only_the_rows_shown(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let text = (0..200).map(|n| format!("line {n}\n")).collect::<String>();
+        let scroll = gpui::ScrollHandle::new();
+        let mut editor = None;
+        let window = cx.open_window(size(px(240.), px(140.)), |window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value(text.clone()));
+            editor = Some(state.clone());
+            TallInScroll(state, scroll.clone())
+        });
+        let editor = editor.unwrap();
+        let mut cx = VisualTestContext::from_window(window.into(), cx);
+        cx.update(|window, cx| window.draw(cx).clear(cx));
+        let (range, line_height) = cx.update(|_, cx| {
+            let layout = editor.read(cx).last_layout.clone().unwrap();
+            (layout.visible_range, layout.line_height)
+        });
+        let in_view = (140. / f32::from(line_height)).ceil() as usize;
+        assert_eq!(range.start, 0);
+        assert!(
+            range.len() <= in_view + 2,
+            "{range:?} for {in_view} rows in view"
+        );
+
+        scroll.set_offset(point(px(0.), -line_height * 100.));
+        cx.update(|window, cx| {
+            window.draw(cx).clear(cx);
+            window.draw(cx).clear(cx);
+        });
+        cx.update(|_, cx| {
+            let state = editor.read(cx);
+            let layout = state.last_layout.as_ref().unwrap();
+            assert_eq!(
+                layout.visible_range.start, 100,
+                "{:?}",
+                layout.visible_range
+            );
+            assert!(layout.visible_range.len() <= in_view + 2);
+            let top = state.input_bounds.top();
+            assert_eq!(top + layout.visible_top, top + line_height * 100.);
+            let line = state.text.line_start_offset(101);
+            let at = state
+                .range_to_bounds(&(line..line))
+                .expect("line 101 is shown");
+            assert_eq!(at.top(), top + line_height * 101.);
         });
     }
 
