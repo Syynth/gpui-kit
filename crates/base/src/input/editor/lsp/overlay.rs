@@ -233,10 +233,46 @@ impl InputBaseState<EditorMode> {
             new_text.clone_from(insert_text);
             range = range.end..range.end;
         }
+        // VENDOR EDIT — `additional_text_edits` (an auto-import's line, say)
+        // go in with the item, as LSP has them: positions in the document as
+        // it was before the item, never overlapping its range. They are made
+        // first, from the bottom up, shifting the item's range past any above
+        // it; the item's own edit is made last, so the caret ends after its
+        // text. One undo takes back all of it.
+        let mut extra: Vec<(Range<usize>, String)> = item
+            .additional_text_edits
+            .iter()
+            .flatten()
+            .map(|edit| {
+                (
+                    self.text.position_to_offset(&edit.range.start)
+                        ..self.text.position_to_offset(&edit.range.end),
+                    edit.new_text.clone(),
+                )
+            })
+            .filter(|(extra, _)| extra.end <= range.start || extra.start >= range.end)
+            .collect();
+        extra.sort_by_key(|(extra, _)| std::cmp::Reverse(extra.start));
+        let grouped = !extra.is_empty();
+        if grouped {
+            self.undo_manager.begin_transaction();
+        }
         self.completion_inserting = true;
+        for (extra, text) in extra {
+            if extra.end <= range.start {
+                let delta = text.len() as isize - extra.len() as isize;
+                range =
+                    (range.start as isize + delta) as usize..(range.end as isize + delta) as usize;
+            }
+            let extra = self.range_to_utf16(&extra);
+            self.replace_text_in_range_silent(Some(extra), &text, window, cx);
+        }
         let range = self.range_to_utf16(&range);
         self.replace_text_in_range_silent(Some(range), &new_text, window, cx);
         self.completion_inserting = false;
+        if grouped {
+            self.undo_manager.commit_transaction();
+        }
         self.focus(window, cx);
     }
 

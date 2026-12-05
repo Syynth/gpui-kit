@@ -957,6 +957,82 @@ fn accepted_completion_is_one_undo_separate_from_the_typed_prefix(cx: &mut TestA
     assert_eq!(fixture.provider.requests.borrow().len(), 1);
 }
 
+/// Offers `print` for whatever is typed on the last line, replacing it, with
+/// an extra edit that puts `use io;` on a line of its own at the top: what an
+/// auto-import completion sends.
+struct Importing {
+    queries: RefCell<Vec<String>>,
+}
+
+impl CompletionProvider for Importing {
+    fn completions(
+        &self,
+        text: &Rope,
+        offset: usize,
+        trigger: CompletionContext,
+        _: &mut Window,
+        _: &mut App,
+    ) -> Task<Result<CompletionResponse>> {
+        self.queries
+            .borrow_mut()
+            .push(trigger.trigger_character.unwrap_or_default());
+        let text = text.to_string();
+        let line = text[..offset].matches('\n').count() as u32;
+        let line_start = text[..offset].rfind('\n').map_or(0, |i| i + 1);
+        let column = (offset - line_start) as u32;
+        Task::ready(Ok(CompletionResponse::Array(vec![CompletionItem {
+            label: "print".into(),
+            text_edit: Some(CompletionTextEdit::Edit(TextEdit {
+                range: Range::new(Position::new(line, 0), Position::new(line, column)),
+                new_text: "print".into(),
+            })),
+            additional_text_edits: Some(vec![TextEdit {
+                range: Range::new(Position::new(0, 0), Position::new(0, 0)),
+                new_text: "use io;\n".into(),
+            }]),
+            ..Default::default()
+        }])))
+    }
+
+    fn is_completion_trigger(&self, _: usize, new_text: &str, _: &mut App) -> bool {
+        new_text
+            .chars()
+            .last()
+            .is_some_and(|ch| ch.is_ascii_alphabetic() || ch == ' ')
+    }
+}
+
+fn importing_fixture(cx: &mut TestAppContext) -> (Fixture, Rc<Importing>) {
+    let fixture = Fixture::new(cx);
+    let provider = Rc::new(Importing {
+        queries: RefCell::new(Vec::new()),
+    });
+    fixture.state.update(cx, |state, _| {
+        state.lsp_mut().completion_provider = Some(provider.clone());
+    });
+    (fixture, provider)
+}
+
+/// An item's `additional_text_edits` are made with it: the extra line goes in
+/// above, the item's own text where it was typed, the caret after that, and
+/// one undo takes back both.
+#[gpui_kit::test]
+fn accepting_makes_the_items_additional_edits_too(cx: &mut TestAppContext) {
+    let (fixture, _) = importing_fixture(cx);
+    fixture.input("head", cx);
+    fixture.press("escape", cx);
+    fixture.press("enter", cx);
+    fixture.input("p", cx);
+    fixture.press("enter", cx);
+    fixture.assert_editor("use io;\nhead\nprint", cx);
+    fixture.input("!", cx);
+    fixture.assert_editor("use io;\nhead\nprint!", cx);
+    fixture.press("secondary-z", cx);
+    fixture.assert_editor("use io;\nhead\nprint", cx);
+    fixture.press("secondary-z", cx);
+    fixture.assert_editor("head\np", cx);
+}
+
 // Each response is released explicitly. run_until_parked drains runnable work
 // without advancing timers or waiting for a response that the test still owns.
 #[gpui_kit::test]
