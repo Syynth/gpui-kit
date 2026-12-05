@@ -1033,6 +1033,21 @@ fn accepting_makes_the_items_additional_edits_too(cx: &mut TestAppContext) {
     fixture.assert_editor("head\np", cx);
 }
 
+/// A space ends the word: the menu it opens asks with an empty query, not
+/// the word before the space, and the next letter starts a new one.
+#[gpui_kit::test]
+fn a_space_starts_a_new_query(cx: &mut TestAppContext) {
+    let (fixture, provider) = importing_fixture(cx);
+    fixture.input("go", cx);
+    fixture.input(" ", cx);
+    fixture.input("p", cx);
+    assert_eq!(
+        provider.queries.borrow().as_slice(),
+        ["g", "go", "", "p"],
+        "the space's query is empty; the word after it starts over"
+    );
+}
+
 // Each response is released explicitly. run_until_parked drains runnable work
 // without advancing timers or waiting for a response that the test still owns.
 #[gpui_kit::test]

@@ -275,7 +275,16 @@ impl InputBaseState<EditorMode> {
                     .query
                     .starts_with(self.text.slice(latched..start).to_string().as_str())
         });
-        let start_offset = latched.unwrap_or(start);
+        // VENDOR EDIT — whitespace ends the word: the query starts again,
+        // empty, after it. Latched through it, a menu opened by a space after
+        // `INCLUDE` kept `INCLUDE` as its query and painted that many letters
+        // of every item.
+        let latched = latched.filter(|_| !new_text.ends_with(char::is_whitespace));
+        let start_offset = if new_text.ends_with(char::is_whitespace) {
+            new_offset
+        } else {
+            latched.unwrap_or(start)
+        };
         if new_offset < start_offset {
             return;
         }
