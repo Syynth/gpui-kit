@@ -232,6 +232,9 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // Whether the edit that brought us here closed an open menu. Taken
+        // first, so no path out of here leaves it set for a later edit.
+        let held = std::mem::take(&mut self.extras.context_menu_content.completion.held_open);
         if self.completion_inserting {
             return;
         }
@@ -287,6 +290,12 @@ impl InputBaseState<EditorMode> {
         };
         if new_offset < start_offset {
             return;
+        }
+        // Typing on in the word the open menu was for: keep showing its rows
+        // until the new answer replaces them.
+        if held && latched.is_some() {
+            self.extras.context_menu_content.completion.open = true;
+            cx.notify();
         }
 
         let query = self
@@ -434,10 +443,19 @@ impl InputBaseState<EditorMode> {
     }
 
     pub(crate) fn hide_context_menu(&mut self, cx: &mut Context<Self>) {
+        self.extras.context_menu_content.completion.held_open = false;
         self.extras.context_menu_content.completion.open = false;
         self.extras.context_menu_content.code_action.open = false;
         self.extras.context_menu_task = Task::ready(Ok(()));
         cx.notify();
+    }
+
+    /// Close the menus for an edit, remembering whether the completion menu
+    /// was open (`CompletionMenuState::held_open`).
+    pub(crate) fn hide_context_menu_for_edit(&mut self, cx: &mut Context<Self>) {
+        let held = self.extras.context_menu_content.completion.open;
+        self.hide_context_menu(cx);
+        self.extras.context_menu_content.completion.held_open = held;
     }
 
     pub(crate) fn is_context_menu_open(&self, _cx: &gpui::App) -> bool {

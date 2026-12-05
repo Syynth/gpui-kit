@@ -957,6 +957,50 @@ fn accepted_completion_is_one_undo_separate_from_the_typed_prefix(cx: &mut TestA
     assert_eq!(fixture.provider.requests.borrow().len(), 1);
 }
 
+fn menu_labels(fixture: &Fixture, cx: &mut TestAppContext) -> Option<Vec<String>> {
+    cx.update(|cx| {
+        let menu = fixture.state.read(cx).completion_menu_state();
+        menu.open
+            .then(|| menu.items.iter().map(|item| item.label.clone()).collect())
+    })
+}
+
+/// Typing on in the word an open menu was for keeps the menu showing its
+/// rows while the provider answers, instead of closing it for every
+/// keystroke; the answer then replaces them.
+#[gpui_kit::test]
+fn typing_on_keeps_the_open_menu_until_the_new_answer(cx: &mut TestAppContext) {
+    let fixture = Fixture::deferred(cx);
+    fixture.start_completion(cx);
+    fixture.provider.respond(0, Some("print"));
+    fixture.settle(cx);
+    assert_eq!(menu_labels(&fixture, cx), Some(vec!["print".to_owned()]));
+
+    fixture.input("r", cx);
+    assert_eq!(fixture.provider.requests.borrow().len(), 2);
+    assert_eq!(
+        menu_labels(&fixture, cx),
+        Some(vec!["print".to_owned()]),
+        "still showing while the answer is pending"
+    );
+    fixture.provider.respond(1, Some("private"));
+    fixture.settle(cx);
+    assert_eq!(menu_labels(&fixture, cx), Some(vec!["private".to_owned()]));
+}
+
+/// A menu the author put away stays away: typing on after Escape shows
+/// nothing until an answer arrives.
+#[gpui_kit::test]
+fn typing_after_escape_does_not_bring_the_old_menu_back(cx: &mut TestAppContext) {
+    let fixture = Fixture::deferred(cx);
+    fixture.start_completion(cx);
+    fixture.provider.respond(0, Some("print"));
+    fixture.settle(cx);
+    fixture.press("escape", cx);
+    fixture.input("r", cx);
+    assert_eq!(menu_labels(&fixture, cx), None);
+}
+
 /// Offers `print` for whatever is typed on the last line, replacing it, with
 /// an extra edit that puts `use io;` on a line of its own at the top: what an
 /// auto-import completion sends.

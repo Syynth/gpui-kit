@@ -312,6 +312,15 @@ pub trait InputModeKind: sealed::Sealed + Sized + 'static {
     ) {
     }
 
+    /// VENDOR EDIT — closes the menus for an edit, remembering whether the
+    /// completion menu was open so typing on in the same word can keep it.
+    fn hide_context_menu_for_edit(
+        state: &mut InputBaseState<Self>,
+        cx: &mut gpui::Context<InputBaseState<Self>>,
+    ) {
+        Self::hide_context_menu(state, cx);
+    }
+
     /// Whether a completion or code-action menu is currently open.
     fn is_context_menu_open(_state: &InputBaseState<Self>, _cx: &gpui::App) -> bool {
         false

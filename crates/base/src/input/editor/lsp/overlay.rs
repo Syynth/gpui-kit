@@ -16,6 +16,11 @@ pub struct CompletionMenuState {
     /// `None`. A menu opened from something other than typing (a value
     /// picker on an inlay) anchors where it belongs and leaves the caret.
     pub anchor: Option<usize>,
+    /// VENDOR EDIT — an edit closed this menu while it was open. If the
+    /// keystroke goes on with the same word, the menu shows again at once
+    /// with its rows, until the new answer replaces them, rather than
+    /// vanishing for every keystroke while the provider answers.
+    pub(crate) held_open: bool,
     revision: u64,
 }
 
