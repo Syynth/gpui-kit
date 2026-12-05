@@ -107,8 +107,14 @@ impl InputBaseState<EditorMode> {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let offset = self.cursor();
         // A keyboard action must also work before the symbol has been hovered.
+        self.follow_definition_at(self.cursor(), window, cx);
+    }
+
+    /// Ask the provider for the definition at `offset` and go there when it
+    /// answers, provided the caret is still at `offset` on the same text and
+    /// the editor still has focus.
+    fn follow_definition_at(&mut self, offset: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(provider) = self.extras.lsp.definition_provider.clone() else {
             return;
         };
@@ -147,10 +153,14 @@ impl InputBaseState<EditorMode> {
             return false;
         }
 
-        if self.extras.hover_definition.is_empty() {
-            return false;
-        };
-        if !self.extras.hover_definition.is_same(offset) {
+        // VENDOR EDIT — a click that beats its hover's answer (a slow
+        // provider) asks for the definition itself and follows it when it
+        // comes, as the keyboard action does. It used to be dropped. The click
+        // is not consumed: it places the caret, which is what the answer
+        // checks it is still at before following.
+        if self.extras.hover_definition.is_empty() || !self.extras.hover_definition.is_same(offset)
+        {
+            self.follow_definition_at(offset, window, cx);
             return false;
         }
 

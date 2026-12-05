@@ -1782,6 +1782,72 @@ fn definition_provider_error_preserves_caret_and_allows_retry(cx: &mut TestAppCo
     fixture.assert_editor("source target", cx);
 }
 
+/// A secondary click (⌘ on macOS) on a symbol whose hover has not answered
+/// yet asks for the definition itself and follows it when the answer comes,
+/// as the keyboard action does. It used to be dropped, which a slow provider
+/// made the usual case.
+#[gpui_kit::test]
+fn a_secondary_click_before_its_hover_answers_still_follows_the_definition(
+    cx: &mut TestAppContext,
+) {
+    let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
+    provider.deferred.set(true);
+    let at = cx.update(|cx| {
+        fixture
+            .state
+            .read(cx)
+            .range_to_bounds(&(2..3))
+            .expect("the text is laid out")
+            .center()
+    });
+    // ⌘ on macOS, Ctrl elsewhere.
+    let modifiers = gpui_kit::Modifiers {
+        platform: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
+        ..Default::default()
+    };
+    cx.update_window(fixture.handle.into(), |_, window, cx| {
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseDown(gpui_kit::MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+                first_mouse: false,
+            }),
+            cx,
+        );
+        window.dispatch_event(
+            gpui_kit::PlatformInput::MouseUp(gpui_kit::MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers,
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    fixture.settle(cx);
+    assert!(
+        provider
+            .requests
+            .borrow()
+            .iter()
+            .any(|(_, offset)| *offset == 2),
+        "the click asked for the definition: {:?}",
+        provider.requests.borrow()
+    );
+    cx.update(|cx| assert_eq!(fixture.state.read(cx).selected_range(), 2..2));
+    for gate in 0..provider.pending.borrow().len() {
+        provider.release(gate);
+    }
+    fixture.settle(cx);
+    cx.update(|cx| {
+        assert_eq!(fixture.state.read(cx).selected_value(), "target");
+    });
+}
+
 fn pending_definition_fixture(cx: &mut TestAppContext) -> (Fixture, Rc<Definitions>) {
     let (fixture, provider) = definition_fixture(cx, DefinitionResponse::Location);
     provider.deferred.set(true);
